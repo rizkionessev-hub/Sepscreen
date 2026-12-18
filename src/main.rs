@@ -9,7 +9,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("SepScreen")
-            .with_inner_size([320.0, 320.0])
+            .with_inner_size([320.0, 290.0])
+            .with_icon(eframe::egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 })
             .with_min_inner_size([240.0, 240.0]),
         ..Default::default()
     };

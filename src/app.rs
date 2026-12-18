@@ -25,7 +25,7 @@ pub struct App {
     settings: Settings,
     last_dims: Option<(usize, usize)>,
     audio_seen: Option<f64>,
-    show_opts: bool,
+    show_pair: bool,
     pair_addr: String,
     pair_code: String,
     resized: bool,
@@ -66,7 +66,7 @@ impl App {
             settings: Settings::load(),
             last_dims: None,
             audio_seen: None,
-            show_opts: false,
+            show_pair: false,
             pair_addr: String::new(),
             pair_code: String::new(),
             resized: false,
@@ -92,11 +92,11 @@ impl App {
     }
 
     fn menu_size(&self) -> Vec2 {
-        Vec2::new(320.0, if self.show_opts { 560.0 } else { 320.0 })
+        Vec2::new(320.0, if self.show_pair { 400.0 } else { 290.0 })
     }
 
-    fn set_opts(&mut self, ctx: &egui::Context, on: bool) {
-        self.show_opts = on;
+    fn set_pair(&mut self, ctx: &egui::Context, on: bool) {
+        self.show_pair = on;
         if self.session.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
         }
@@ -144,8 +144,8 @@ impl App {
                         Ok(_) => match self.pick(true) {
                             Some(s) => self.start(s, ctx),
                             None => {
-                                self.status = "HP WiFi tidak ditemukan. Nyalakan Debugging nirkabel; kalau baru pertama, lakukan pairing di Opsi.".into();
-                                self.set_opts(ctx, true);
+                                self.status = "HP WiFi tidak ditemukan. Nyalakan Debugging nirkabel; kalau baru pertama, isi pairing di bawah.".into();
+                                self.set_pair(ctx, true);
                             }
                         },
                         Err(e) => self.status = e,
@@ -167,17 +167,6 @@ impl App {
         let connecting = self.session.is_some();
         let busy = connecting || self.job.is_some();
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("SepScreen").strong().size(17.0).color(ACCENT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Opsi").clicked() {
-                        let on = !self.show_opts;
-                        self.set_opts(ctx, on);
-                    }
-                });
-            });
-            ui.add_space(6.0);
-
             // daftar HP
             egui::Frame::NONE
                 .fill(Color32::from_rgb(27, 30, 36))
@@ -238,34 +227,43 @@ impl App {
                 self.stop(ctx);
             }
 
-            if self.show_opts {
-                ui.separator();
-                let before = self.settings.clone();
-                egui::ComboBox::from_label("Resolusi")
+            ui.add_space(6.0);
+            let before = self.settings.clone();
+            let w = (ui.available_width() - 12.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                egui::ComboBox::from_id_salt("res")
+                    .width(w - 18.0)
                     .selected_text(settings::size_label(self.settings.max_size))
                     .show_ui(ui, |ui| {
                         for v in settings::SIZES {
                             ui.selectable_value(&mut self.settings.max_size, v, settings::size_label(v));
                         }
                     });
-                egui::ComboBox::from_label("FPS")
+                egui::ComboBox::from_id_salt("fps")
+                    .width(w - 18.0)
                     .selected_text(format!("{} fps", self.settings.fps))
                     .show_ui(ui, |ui| {
                         for v in settings::FPS {
                             ui.selectable_value(&mut self.settings.fps, v, format!("{v} fps"));
                         }
                     });
-                egui::ComboBox::from_label("Bitrate")
+                egui::ComboBox::from_id_salt("bitrate")
+                    .width(w - 18.0)
                     .selected_text(format!("{} Mbps", self.settings.bitrate_mbps))
                     .show_ui(ui, |ui| {
                         for v in settings::BITRATES {
                             ui.selectable_value(&mut self.settings.bitrate_mbps, v, format!("{v} Mbps"));
                         }
                     });
-                ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
-                if self.settings.audio != before.audio || self.settings != before {
-                    self.settings.save();
-                }
+            });
+            ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
+            if self.settings != before {
+                self.settings.save();
+            }
+
+            if self.show_pair {
+                ui.separator();
                 ui.add_space(4.0);
                 ui.label(RichText::new("Pairing (sekali saja)").small().weak());
                 ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("IP:port pairing").desired_width(f32::INFINITY));
