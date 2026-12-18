@@ -1,0 +1,16 @@
+[package]
+name = "sepscreen"
+version = "0.1.0"
+edition = "2021"
+description = "SepScreen - mirror layar HP Android ke PC, ringan, lewat ADB (USB / WiFi)"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+openh264 = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
