@@ -15,6 +15,8 @@ pub struct YuvRenderer {
     vao: glow::VertexArray,
     tex: [glow::Texture; 3],
     loc: [Option<glow::UniformLocation>; 3],
+    loc_aa: Option<glow::UniformLocation>,
+    loc_px: Option<glow::UniformLocation>,
     dims: (usize, usize),
     pub pending: Option<Pending>,
 }
@@ -28,18 +30,35 @@ void main() {
 }
 "#;
 
-// BT.601 rentang terbatas (sama seperti jalur CPU)
+// BT.601 rentang terbatas (sama seperti jalur CPU).
+// Anti-aliasing = supersampling: `aa` sampel per piksel layar disebar (pola spiral emas) di dalam area satu piksel,
+// lalu dirata-rata. Menghaluskan tepi bergerigi dan teks saat video diperkecil ke jendela.
 const FRAG: &str = r#"#version 140
 uniform sampler2D ty;
 uniform sampler2D tu;
 uniform sampler2D tv;
+uniform int aa;
+uniform vec2 px;
 in vec2 uv;
 out vec4 color;
+vec3 rgb(vec2 c) {
+    float y = (texture(ty, c).r - 0.0625) * 1.1643836;
+    float u = texture(tu, c).r - 0.5;
+    float v = texture(tv, c).r - 0.5;
+    return vec3(y + 1.5960268 * v, y - 0.3917623 * u - 0.8129676 * v, y + 2.0172321 * u);
+}
 void main() {
-    float y = (texture(ty, uv).r - 0.0625) * 1.1643836;
-    float u = texture(tu, uv).r - 0.5;
-    float v = texture(tv, uv).r - 0.5;
-    color = vec4(y + 1.5960268 * v, y - 0.3917623 * u - 0.8129676 * v, y + 2.0172321 * u, 1.0);
+    if (aa <= 1) {
+        color = vec4(rgb(uv), 1.0);
+        return;
+    }
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < aa; i++) {
+        float r = sqrt((float(i) + 0.5) / float(aa)) * 0.7;
+        float a = float(i) * 2.3999632;
+        sum += rgb(uv + vec2(cos(a), sin(a)) * r * px);
+    }
+    color = vec4(sum / float(aa), 1.0);
 }
 "#;
 
@@ -84,12 +103,15 @@ impl YuvRenderer {
                 gl.get_uniform_location(prog, "tu"),
                 gl.get_uniform_location(prog, "tv"),
             ];
-            Ok(YuvRenderer { prog, vao, tex: [tex[0], tex[1], tex[2]], loc, dims: (0, 0), pending: None })
+            let loc_aa = gl.get_uniform_location(prog, "aa");
+            let loc_px = gl.get_uniform_location(prog, "px");
+            Ok(YuvRenderer { prog, vao, tex: [tex[0], tex[1], tex[2]], loc, loc_aa, loc_px, dims: (0, 0), pending: None })
         }
     }
 
     /// Dipanggil dari paint callback egui: unggah frame terbaru (kalau ada) lalu gambar.
-    pub fn paint(&mut self, gl: &glow::Context) {
+    /// `w_px`/`h_px`: ukuran area gambar di layar (piksel); `aa`: 0 = mati, selain itu jumlah sampel.
+    pub fn paint(&mut self, gl: &glow::Context, w_px: i32, h_px: i32, aa: i32) {
         unsafe {
             if let Some(p) = self.pending.take() {
                 let (cw, ch) = (p.w.div_ceil(2), p.h.div_ceil(2));
@@ -138,6 +160,8 @@ impl YuvRenderer {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.tex[i]));
                 gl.uniform_1_i32(self.loc[i].as_ref(), i as i32);
             }
+            gl.uniform_1_i32(self.loc_aa.as_ref(), aa);
+            gl.uniform_2_f32(self.loc_px.as_ref(), 1.0 / w_px.max(1) as f32, 1.0 / h_px.max(1) as f32);
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.active_texture(glow::TEXTURE0);

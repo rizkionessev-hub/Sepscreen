@@ -23,16 +23,53 @@ const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
 const MUTED: Color32 = Color32::from_rgb(118, 150, 141);
 const ERR: Color32 = Color32::from_rgb(255, 99, 99);
 pub const MAIN_TITLE: &str = "SepScreen";
+/// Naikkan tiap rilis; tampil di titlebar.
+pub const VERSION_TAG: &str = "v0.3";
 const HUD_TITLE: &str = "SepScreen HUD";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
+/// Opsi tekstur jalur CPU: anti-aliasing aktif -> mipmap trilinear (halus saat video diperkecil).
+fn tex_opts(aa: u32) -> egui::TextureOptions {
+    if aa > 0 {
+        egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }
+    } else {
+        egui::TextureOptions::LINEAR
+    }
+}
+
 /// Lebar menu tetap; tinggi menyesuaikan isi (dihitung tiap frame, lihat `App::menu`).
 const MENU_W: f32 = 352.0;
-const MENU_H_DEFAULT: f32 = TITLE_H + 214.0;
+const MENU_H_DEFAULT: f32 = TITLE_H + 240.0;
 
 pub fn menu_size() -> Vec2 {
     Vec2::new(MENU_W, MENU_H_DEFAULT)
+}
+
+/// Ikon robot Android: kepala setengah lingkaran + antena + mata, badan, lengan, kaki.
+fn icon_android(p: &egui::Painter, c: Pos2, col: Color32, eye: Color32) {
+    let st = Stroke::new(1.1_f32, col);
+    // kepala (setengah lingkaran)
+    let hc = c + Vec2::new(0.0, -1.5);
+    let pts: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let a = (180.0_f32 + 180.0 * i as f32 / 12.0).to_radians();
+            hc + Vec2::new(a.cos(), a.sin()) * 5.5
+        })
+        .collect();
+    p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    // antena
+    p.line_segment([hc + Vec2::new(-2.6, -3.6), hc + Vec2::new(-4.0, -6.0)], st);
+    p.line_segment([hc + Vec2::new(2.6, -3.6), hc + Vec2::new(4.0, -6.0)], st);
+    // mata
+    p.circle_filled(hc + Vec2::new(-2.0, -2.0), 0.9, eye);
+    p.circle_filled(hc + Vec2::new(2.0, -2.0), 0.9, eye);
+    // badan, lengan, kaki
+    p.rect_filled(Rect::from_min_size(c + Vec2::new(-5.5, -0.2), Vec2::new(11.0, 7.0)), 1.0_f32, col);
+    p.rect_filled(Rect::from_min_size(c + Vec2::new(-8.2, -0.2), Vec2::new(2.0, 5.5)), 1.0_f32, col);
+    p.rect_filled(Rect::from_min_size(c + Vec2::new(6.2, -0.2), Vec2::new(2.0, 5.5)), 1.0_f32, col);
+    p.rect_filled(Rect::from_min_size(c + Vec2::new(-3.6, 6.4), Vec2::new(2.2, 3.0)), 1.0_f32, col);
+    p.rect_filled(Rect::from_min_size(c + Vec2::new(1.4, 6.4), Vec2::new(2.2, 3.0)), 1.0_f32, col);
 }
 
 /// Ikon WiFi: titik + tiga busur.
@@ -156,13 +193,15 @@ fn titlebar(ui: &mut egui::Ui, bar: Rect, title: bool) -> Tb {
     if title {
         let cy = bar.center().y;
         ui.painter().rect_filled(Rect::from_center_size(Pos2::new(bar.left() + 12.0, cy), Vec2::splat(6.0)), 0.0, ACCENT);
-        ui.painter().text(
+        let t = ui.painter().text(
             Pos2::new(bar.left() + 22.0, cy),
             egui::Align2::LEFT_CENTER,
             MAIN_TITLE.to_uppercase(),
             egui::FontId::proportional(11.0),
             MUTED,
         );
+        // penanda versi: supaya jelas build mana yang sedang jalan
+        ui.painter().text(Pos2::new(t.right() + 6.0, cy), egui::Align2::LEFT_CENTER, VERSION_TAG, egui::FontId::proportional(9.5), ACCENT_LO);
     }
     let bw = 28.0;
     let mut act = Tb::None;
@@ -188,11 +227,11 @@ fn titlebar(ui: &mut egui::Ui, bar: Rect, title: bool) -> Tb {
                 p.line_segment([c + Vec2::new(-4.0, 2.5), c + Vec2::new(4.0, 2.5)], st);
             }
             Tb::Gear => {
-                p.circle_stroke(c, 3.3, st);
+                p.circle_stroke(c, 2.0, Stroke::new(1.2_f32, col));
                 for k in 0..8 {
                     let a = k as f32 * std::f32::consts::FRAC_PI_4;
                     let d = Vec2::new(a.cos(), a.sin());
-                    p.line_segment([c + d * 4.4, c + d * 6.3], Stroke::new(2.0_f32, col));
+                    p.line_segment([c + d * 3.2, c + d * 4.6], Stroke::new(1.5_f32, col));
                 }
             }
             Tb::None => {}
@@ -257,6 +296,7 @@ pub struct App {
     active_renderer: u8,
     stats: Stats,
     gpu: String,
+    cpu: String,
     show_hud_menu: bool,
     gear_toggled: bool,
     hud_ready: bool,
@@ -325,6 +365,7 @@ impl App {
             active_renderer: 0,
             stats: Stats::new(""),
             gpu,
+            cpu: crate::sysinfo::cpu_name(),
             show_hud_menu: false,
             gear_toggled: false,
             hud_ready: false,
@@ -359,6 +400,7 @@ impl App {
         self.audio_seen = None;
         // menu: ukuran fix, tidak bisa digedein
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(100.0, 100.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
     }
 
@@ -416,20 +458,28 @@ impl App {
                                 ui.painter().rect_filled(rect, 0.0, CARD_HI);
                             }
                             let icon_col = if sel { ACCENT_HI } else { MUTED };
-                            let ic = rect.left_center() + Vec2::new(20.0, 0.0);
-                            if d.wifi {
-                                icon_wifi(ui.painter(), ic, icon_col);
-                            } else {
-                                icon_usb(ui.painter(), ic, icon_col);
-                            }
-                            ui.painter().text(
-                                rect.left_center() + Vec2::new(38.0, 0.0),
+                            let cy = rect.center().y;
+                            let btn_w = 68.0;
+                            let btn = Rect::from_center_size(Pos2::new(rect.right() - 8.0 - btn_w / 2.0, cy), Vec2::new(btn_w, 22.0));
+                            let link_c = Pos2::new(btn.left() - 12.0 - 10.0, cy);
+                            // 1) logo Android
+                            icon_android(ui.painter(), Pos2::new(rect.left() + 22.0, cy), icon_col, if sel { CARD } else { CARD });
+                            // 2) nama HP (dipotong kalau panjang)
+                            let name_clip = Rect::from_min_max(Pos2::new(rect.left() + 40.0, rect.top()), Pos2::new(link_c.x - 16.0, rect.bottom()));
+                            ui.painter().with_clip_rect(name_clip).text(
+                                Pos2::new(rect.left() + 40.0, cy),
                                 egui::Align2::LEFT_CENTER,
                                 &d.name,
                                 egui::FontId::proportional(14.0),
                                 TEXT,
                             );
-                            let btn = Rect::from_center_size(rect.right_center() - Vec2::new(8.0 + 34.0, 0.0), Vec2::new(68.0, 22.0));
+                            // 3) ikon jalur: WiFi atau USB
+                            if d.wifi {
+                                icon_wifi(ui.painter(), link_c, icon_col);
+                            } else {
+                                icon_usb(ui.painter(), link_c, icon_col);
+                            }
+                            // 4) tombol Connect
                             let go = connect_button(ui, egui::Id::new(("connect", &d.serial)), btn, !busy && d.ready);
                             if go.clicked() {
                                 self.selected = Some(d.serial.clone());
@@ -460,11 +510,14 @@ impl App {
 
             ui.add_space(4.0);
             let before = self.settings.clone();
-            let w = (ui.available_width() - 18.0) / 4.0;
+            let gap = 6.0_f32;
+            let aw = ui.available_width();
+            let w3 = ((aw - 2.0 * gap) / 3.0).floor();
+            // baris 1: resolusi | fps | bitrate (tiga kolom sama lebar)
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = gap;
                 egui::ComboBox::from_id_salt("res")
-                    .width(w - 18.0)
+                    .width(w3)
                     .selected_text(settings::size_label(self.settings.max_size))
                     .show_ui(ui, |ui| {
                         for v in settings::SIZES {
@@ -472,7 +525,7 @@ impl App {
                         }
                     });
                 egui::ComboBox::from_id_salt("fps")
-                    .width(w - 18.0)
+                    .width(w3)
                     .selected_text(format!("{} fps", self.settings.fps))
                     .show_ui(ui, |ui| {
                         for v in settings::FPS {
@@ -480,28 +533,49 @@ impl App {
                         }
                     });
                 egui::ComboBox::from_id_salt("bitrate")
-                    .width(w - 18.0)
+                    .width(w3)
                     .selected_text(format!("{} Mbps", self.settings.bitrate_mbps))
                     .show_ui(ui, |ui| {
                         for v in settings::BITRATES {
                             ui.selectable_value(&mut self.settings.bitrate_mbps, v, format!("{v} Mbps"));
                         }
                     });
+            });
+            // baris 2: renderer (nama CPU/GPU sesuai PC) | anti-aliasing
+            let gpu_label = format!("GPU ({})", self.gpu);
+            let cpu_label = format!("CPU ({})", self.cpu);
+            let aa_w = 92.0_f32;
+            let r_w = (aw - gap - aa_w).floor();
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let gpu_ok = self.yuv.is_some();
+                let shown = if self.settings.renderer == 0 && gpu_ok { gpu_label.clone() } else { cpu_label.clone() };
                 egui::ComboBox::from_id_salt("renderer")
-                    .width(w - 18.0)
-                    .selected_text(settings::renderer_label(self.settings.renderer))
+                    .width(r_w)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(shown)
                     .show_ui(ui, |ui| {
-                        let gpu_ok = self.yuv.is_some();
                         ui.add_enabled_ui(gpu_ok, |ui| {
-                            ui.selectable_value(&mut self.settings.renderer, 0, "GPU (VGA)");
+                            ui.selectable_value(&mut self.settings.renderer, 0, gpu_label.clone());
                         });
-                        ui.selectable_value(&mut self.settings.renderer, 1, "CPU");
+                        ui.selectable_value(&mut self.settings.renderer, 1, cpu_label.clone());
                         if !gpu_ok {
                             ui.label(RichText::new("GPU tidak didukung driver").small().color(MUTED));
                         }
                     })
                     .response
-                    .on_hover_text("Renderer: GPU = ubah warna di kartu grafis (lebih ringan). Berlaku saat sambung ulang.");
+                    .on_hover_text("GPU = warna diubah di kartu grafis (lebih ringan). CPU = diproses prosesor. Berlaku saat sambung ulang.");
+                egui::ComboBox::from_id_salt("aa")
+                    .width(aa_w)
+                    .selected_text(format!("AA {}", settings::aa_label(self.settings.aa)))
+                    .show_ui(ui, |ui| {
+                        for v in settings::AA_LEVELS {
+                            ui.selectable_value(&mut self.settings.aa, v, settings::aa_label(v));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Anti-aliasing. GPU: supersampling 2x/4x/8x/16x sampel per piksel. CPU: mipmap (aktif jika tidak Mati). Terasa saat video diperkecil.");
             });
             ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
             if self.settings != before {
@@ -516,9 +590,11 @@ impl App {
             if toggle.clicked() {
                 self.show_pair = !self.show_pair;
             }
+            // tinggi isi diukur dari widget terakhir (min_rect ikut melar mengikuti tinggi jendela, jadi tidak dipakai)
+            let mut last_bottom = toggle.rect.bottom();
             if self.show_pair {
                 ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("IP:port pairing").desired_width(f32::INFINITY));
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.pair_code).hint_text("Kode 6 digit").desired_width(110.0));
                     if ui.add_enabled(!busy && !self.pair_addr.is_empty(), egui::Button::new("Pair")).clicked() {
                         let (a, c) = (self.pair_addr.clone(), self.pair_code.clone());
@@ -536,15 +612,21 @@ impl App {
                         self.status = "Pairing...".into();
                     }
                 });
+                last_bottom = row.response.rect.bottom();
             }
-            used_bottom = ui.min_rect().bottom();
+            used_bottom = last_bottom;
         });
 
         // pangkas jendela sesuai isi: tidak ada area kosong di bawah
         let want = (used_bottom + 8.0).ceil();
-        if want > TITLE_H + 40.0 && (want - self.menu_h).abs() > 0.5 {
+        if want > TITLE_H + 40.0 {
             self.menu_h = want;
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(MENU_W, want)));
+            let cur = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+            let off = cur.is_none_or(|c| (c.x - MENU_W).abs() > 1.0 || (c.y - want).abs() > 1.0);
+            if off {
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(100.0, 100.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(MENU_W, want)));
+            }
         }
 
         // garis tepi tipis (jendela tanpa bingkai Windows); hanya di menu supaya tidak ikut tertangkap OBS
@@ -623,7 +705,7 @@ impl App {
     /// dan dikecualikan dari capture lewat Windows API, FPS/ping tidak terbaca di OBS.
     fn hud_window(&mut self, ctx: &egui::Context, streaming: bool) {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
-        let renderer_name = if self.active_renderer == 0 { self.gpu.clone() } else { "CPU".to_string() };
+        let renderer_name = if self.active_renderer == 0 { self.gpu.clone() } else { self.cpu.clone() };
         let rows = hud::rows(&self.settings, &self.stats, &renderer_name);
         if !streaming || minimized || !self.settings.hud_on || rows.is_empty() || ctx.embed_viewports() {
             self.hud_ready = false;
@@ -651,7 +733,6 @@ impl App {
             .with_resizable(false)
             .with_taskbar(false)
             .with_active(false)
-            .with_mouse_passthrough(true)
             .with_position(pos)
             .with_inner_size(size);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("sepscreen_hud"), builder, |hctx, _class| {
@@ -688,8 +769,8 @@ impl App {
                     None => {
                         let img = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba);
                         match &mut self.tex {
-                            Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                            None => self.tex = Some(ctx.load_texture("layar", img, egui::TextureOptions::LINEAR)),
+                            Some(t) => t.set(img, tex_opts(self.settings.aa)),
+                            None => self.tex = Some(ctx.load_texture("layar", img, tex_opts(self.settings.aa))),
                         }
                         self.gpu_frame = false;
                     }
@@ -733,8 +814,10 @@ impl App {
                 let rect = egui::Rect::from_center_size(avail.center(), ts * k);
                 if self.gpu_frame {
                     if let Some(r) = self.yuv.clone() {
-                        let cb = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
-                            r.lock().unwrap().paint(painter.gl());
+                        let aa = self.settings.aa as i32;
+                        let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                            let v = info.viewport_in_pixels();
+                            r.lock().unwrap().paint(painter.gl(), v.width_px, v.height_px, aa);
                         });
                         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
                     }

@@ -1,16 +1,30 @@
 //! Trik Windows untuk jendela overlay statistik:
 //! - dikecualikan dari semua capture (OBS Window/Display Capture, screenshot): WDA_EXCLUDEFROMCAPTURE
 //! - dimiliki jendela utama (selalu di atasnya, ikut minimize, tapi tidak melayang di atas aplikasi lain)
-//! - tidak bisa diklik (klik tembus), tidak muncul di taskbar, tidak mencuri fokus
+//! - klik tembus lewat WM_NCHITTEST -> HTTRANSPARENT (BUKAN WS_EX_LAYERED: jendela layered membuat
+//!   transparansi per-piksel DWM gagal, hasilnya kotak hitam), tidak muncul di taskbar, tidak mencuri fokus
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, SetWindowDisplayAffinity,
-    SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_EXSTYLE,
+    HTTRANSPARENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WDA_EXCLUDEFROMCAPTURE,
+    WM_NCHITTEST, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
+
+/// Window proc asli milik winit (sama untuk semua jendela winit di proses ini).
+static ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
+
+/// Klik tembus tanpa WS_EX_LAYERED: semua hit-test dijawab "transparan", Windows meneruskan klik ke jendela di bawahnya.
+unsafe extern "system" fn hud_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return HTTRANSPARENT as LRESULT;
+    }
+    let orig: WNDPROC = std::mem::transmute::<isize, WNDPROC>(ORIG_PROC.load(Ordering::Relaxed));
+    CallWindowProcW(orig, hwnd, msg, wp, lp)
+}
 
 struct Find {
     pid: u32,
@@ -50,8 +64,14 @@ pub fn setup_hud(hud_title: &str, main_title: &str) -> bool {
     unsafe {
         SetWindowLongPtrW(hud, GWLP_HWNDPARENT, main as isize);
         let ex = GetWindowLongPtrW(hud, GWL_EXSTYLE);
-        let add = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        // sengaja TANPA WS_EX_LAYERED / WS_EX_TRANSPARENT: keduanya mematikan transparansi per-piksel (jadi hitam)
+        let add = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         SetWindowLongPtrW(hud, GWL_EXSTYLE, ex | add as isize);
+        let cur = GetWindowLongPtrW(hud, GWLP_WNDPROC);
+        if cur != hud_proc as usize as isize {
+            ORIG_PROC.store(cur, Ordering::Relaxed);
+            SetWindowLongPtrW(hud, GWLP_WNDPROC, hud_proc as usize as isize);
+        }
         SetWindowPos(hud, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         SetWindowDisplayAffinity(hud, WDA_EXCLUDEFROMCAPTURE) != 0
     }

@@ -8,17 +8,18 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const HIST: usize = 60; // 60 sampel x 0,5 detik = 30 detik riwayat
-const GOOD: Color32 = Color32::from_rgb(96, 230, 180);
-const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
-const LINE_COL: Color32 = Color32::from_rgb(120, 245, 214); // mint dari logo
-const PAD: f32 = 4.0;
-const LABEL_W: f32 = 44.0;
-const SCALE_W: f32 = 28.0; // angka skala (maks / 0) di kiri grafik
+/// Hijau-toska nilai angka, seperti overlay statistik Valorant
+const TEAL: Color32 = Color32::from_rgb(92, 226, 208);
+const WHITE: Color32 = Color32::from_rgb(244, 250, 248);
+const LINE_COL: Color32 = Color32::from_rgb(214, 240, 240);
+const PAD: f32 = 3.0;
+const TITLE_H: f32 = 14.0; // baris judul di atas grafik
 const GRAPH_W: f32 = 118.0;
-const GRAPH_H: f32 = 22.0;
-const ROW_TEXT: f32 = 17.0;
-const ROW_GRAPH: f32 = 17.0 + GRAPH_H + 3.0;
-const GAP: f32 = 3.0;
+const GRAPH_H: f32 = 30.0;
+const ROW_TEXT: f32 = 16.0;
+const GAP: f32 = 7.0;
+const TITLE_FONT: f32 = 12.0;
+const SCALE_FONT: f32 = 9.5;
 
 pub struct Stats {
     pub fps: f32,
@@ -90,7 +91,7 @@ pub struct Row {
 
 fn ping_color(ms: f32) -> Color32 {
     if ms < 40.0 {
-        GOOD
+        TEAL
     } else if ms < 100.0 {
         Color32::from_rgb(250, 204, 21)
     } else {
@@ -119,7 +120,7 @@ pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
         v.push(Row {
             label: "FPS",
             value: format!("{:.0}", s.fps),
-            color: TEXT,
+            color: TEAL,
             hist: Some(s.fps_hist.iter().copied().collect()),
             floor: st.fps as f32,
         });
@@ -127,7 +128,7 @@ pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
     if st.hud_ping {
         let (value, color, hist) = match s.ping_ms {
             Some(p) => (format!("{p:.0} ms"), ping_color(p), Some(s.ping_hist.iter().copied().collect())),
-            None => (s.no_ping.to_string(), Color32::GRAY, None),
+            None => (s.no_ping.to_string(), Color32::from_rgb(190, 200, 198), None),
         };
         v.push(Row { label: "Ping", value, color, hist, floor: 40.0 });
     }
@@ -135,73 +136,66 @@ pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
         v.push(Row {
             label: "Delay",
             value: format!("{:.0} ms", s.delay_ms),
-            color: TEXT,
+            color: TEAL,
             hist: Some(s.delay_hist.iter().copied().collect()),
             floor: 20.0,
         });
     }
     if st.hud_render {
-        v.push(Row { label: "Render", value: gpu.to_string(), color: TEXT, hist: None, floor: 0.0 });
+        v.push(Row { label: "Render", value: gpu.to_string(), color: TEAL, hist: None, floor: 0.0 });
     }
     v
 }
 
 fn row_h(r: &Row, graph: bool) -> f32 {
-    if graph && r.hist.is_some() { ROW_GRAPH } else { ROW_TEXT }
+    if graph && r.hist.is_some() { TITLE_H + GRAPH_H } else { ROW_TEXT }
+}
+
+fn text_w(ctx: &egui::Context, text: &str, size: f32) -> f32 {
+    ctx.fonts(|f| f.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE).size().x)
 }
 
 /// Ukuran jendela overlay (dalam point) untuk baris yang aktif.
 pub fn size(ctx: &egui::Context, rows: &[Row], graph: bool) -> Vec2 {
-    let font = FontId::proportional(13.0);
     let mut w: f32 = 0.0;
     let mut h: f32 = 0.0;
     for r in rows {
-        let vw = ctx.fonts(|f| f.layout_no_wrap(r.value.clone(), font.clone(), Color32::WHITE).size().x);
-        let rw = if graph && r.hist.is_some() {
-            (SCALE_W + GRAPH_W).max(LABEL_W + vw)
-        } else {
-            LABEL_W.max(if graph { 52.0 } else { 0.0 }) + vw
-        };
+        let lw = text_w(ctx, r.label, TITLE_FONT) + 1.0;
+        let vw = text_w(ctx, &r.value, TITLE_FONT) + 1.0;
+        let rw = if graph && r.hist.is_some() { lw.max(GRAPH_W + 5.0 + vw) } else { lw + 5.0 + vw };
         w = w.max(rw);
         h += row_h(r, graph) + GAP;
     }
     Vec2::new((w + PAD * 2.0 + 2.0).ceil(), (h - GAP + PAD * 2.0).ceil())
 }
 
-/// Teks dengan garis tepi gelap tipis: terbaca di atas game tanpa kotak latar (transparan seperti overlay FPS Valorant).
-fn outline_text(p: &Painter, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32) {
-    let o = Color32::from_black_alpha(215);
-    for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0), (-1.0, -1.0)] {
+/// Teks tebal (digambar dua kali, geser setengah piksel) dengan garis tepi gelap tipis:
+/// terbaca di atas game tanpa kotak latar, seperti overlay statistik Valorant.
+fn bold_text(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) -> Rect {
+    let font = FontId::proportional(size);
+    let o = Color32::from_black_alpha(200);
+    for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)] {
         p.text(pos + Vec2::new(d.0, d.1), align, text, font.clone(), o);
     }
-    p.text(pos, align, text, font, color);
+    p.text(pos + Vec2::new(0.6, 0.0), align, text, font.clone(), color);
+    p.text(pos, align, text, font, color)
 }
 
-pub fn paint(p: &Painter, _area: Rect, rows: &[Row], graph: bool) {
-    // tidak ada kotak latar: hanya teks dan garis di atas layar yang tembus pandang
-    let font = FontId::proportional(13.0);
-    let small = FontId::proportional(10.0);
-    let dim = Color32::from_rgb(190, 214, 206);
-    let area = _area;
+pub fn paint(p: &Painter, area: Rect, rows: &[Row], graph: bool) {
+    // tidak ada kotak latar sama sekali: hanya teks, bingkai tipis dan garis di atas layar yang tembus pandang
     let mut y = area.top() + PAD;
     for r in rows {
-        let h = row_h(r, graph);
         let x = area.left() + PAD;
-        let has_graph = graph && r.hist.is_some();
-        let mid = y + ROW_TEXT / 2.0;
-        outline_text(p, Pos2::new(x, mid), Align2::LEFT_CENTER, r.label, font.clone(), dim);
-        let vx = x + if has_graph { LABEL_W } else { LABEL_W.max(if graph { 52.0 } else { 0.0 }) };
-        outline_text(p, Pos2::new(vx, mid), Align2::LEFT_CENTER, &r.value, font.clone(), r.color);
-
         if let (true, Some(hist)) = (graph, &r.hist) {
-            // grafik garis seperti Valorant: bingkai tipis, angka skala di kiri, terbaru di kanan
-            let g = Rect::from_min_size(Pos2::new(x + SCALE_W, y + ROW_TEXT + 1.0), Vec2::new(GRAPH_W, GRAPH_H));
+            // judul, lalu grafik berbingkai tipis: angka skala di dalam kiri, nilai sekarang di kanan (toska)
+            bold_text(p, Pos2::new(x, y + TITLE_H / 2.0 - 1.0), Align2::LEFT_CENTER, r.label, TITLE_FONT, WHITE);
+            let g = Rect::from_min_size(Pos2::new(x, y + TITLE_H), Vec2::new(GRAPH_W, GRAPH_H));
             let max = hist.iter().cloned().fold(r.floor, f32::max).max(1.0);
-            // bayangan bingkai lalu bingkai putih transparan
-            p.rect_stroke(g.expand(1.0), 0.0, Stroke::new(1.0_f32, Color32::from_black_alpha(140)), StrokeKind::Outside);
-            p.rect_stroke(g, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)), StrokeKind::Inside);
-            outline_text(p, Pos2::new(g.left() - 3.0, g.top() + 4.0), Align2::RIGHT_CENTER, &format!("{max:.0}"), small.clone(), dim);
-            outline_text(p, Pos2::new(g.left() - 3.0, g.bottom() - 4.0), Align2::RIGHT_CENTER, "0", small.clone(), dim);
+            p.rect_stroke(g.expand(1.0), 0.0, Stroke::new(1.0_f32, Color32::from_black_alpha(120)), StrokeKind::Outside);
+            p.rect_stroke(g, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(235)), StrokeKind::Inside);
+            bold_text(p, Pos2::new(g.left() + 3.0, g.top() + 2.0), Align2::LEFT_TOP, &format!("{max:.0}"), SCALE_FONT, WHITE);
+            bold_text(p, Pos2::new(g.left() + 3.0, g.bottom() - 2.0), Align2::LEFT_BOTTOM, "0", SCALE_FONT, WHITE);
+            bold_text(p, Pos2::new(g.right() + 5.0, g.center().y), Align2::LEFT_CENTER, &r.value, TITLE_FONT - 1.0, r.color);
             if hist.len() >= 2 {
                 let step = g.width() / (HIST as f32 - 1.0);
                 let n = hist.len();
@@ -214,10 +208,14 @@ pub fn paint(p: &Painter, _area: Rect, rows: &[Row], graph: bool) {
                         Pos2::new(px, py)
                     })
                     .collect();
-                p.add(Shape::line(pts.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(110))));
-                p.add(Shape::line(pts, Stroke::new(1.5_f32, LINE_COL)));
+                p.add(Shape::line(pts.clone(), Stroke::new(2.6_f32, Color32::from_black_alpha(90))));
+                p.add(Shape::line(pts, Stroke::new(1.2_f32, LINE_COL)));
             }
+        } else {
+            // satu baris: "Judul  nilai" (judul putih, nilai toska)
+            let r1 = bold_text(p, Pos2::new(x, y + ROW_TEXT / 2.0), Align2::LEFT_CENTER, r.label, TITLE_FONT, WHITE);
+            bold_text(p, Pos2::new(r1.right() + 5.0, y + ROW_TEXT / 2.0), Align2::LEFT_CENTER, &r.value, TITLE_FONT, r.color);
         }
-        y += h + GAP;
+        y += row_h(r, graph) + GAP;
     }
 }

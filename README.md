@@ -42,3 +42,14 @@ Menampilkan layar dan suara (belum ada kontrol sentuh/keyboard).
 Audio memakai PCM mentah 48 kHz stereo (sekitar 1,5 Mbps), tanpa decoder tambahan.
 
 Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0); OpenH264 © Cisco (BSD).
+
+## Pengaturan kualitas (v0.3)
+
+- **Resolusi**: 480p sampai 1920p, plus 2K (2560) dan 4K (3840). Angkanya sisi terpanjang layar HP.
+- **FPS**: 15 sampai 144 (ditambah 90, 120, 144). HP harus mendukung, dan encoder HP bisa membatasi.
+- **Bitrate**: sampai 50 Mbps (resolusi tinggi butuh bitrate besar).
+- **Renderer**: tulisannya menyesuaikan PC, misalnya `GPU (NVIDIA GeForce GTX 750 Ti)` atau `CPU (Intel Core i5-6400)`.
+- **AA (anti-aliasing)**: Mati, 2x, 4x, 8x, 16x, di kanan dropdown Renderer. Di renderer GPU ini supersampling di shader
+  (N sampel per piksel layar), terasa saat video diperkecil ke jendela. Di renderer CPU berupa mipmap (aktif bila tidak Mati).
+  Makin tinggi makin berat bagi GPU.
+- Versi build tampil kecil di titlebar (mis. `v0.3`) supaya jelas build mana yang jalan.

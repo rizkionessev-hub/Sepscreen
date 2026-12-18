@@ -5,6 +5,7 @@ mod audio;
 mod hud;
 mod settings;
 mod stream;
+mod sysinfo;
 mod yuv;
 #[cfg(windows)]
 mod win;
@@ -31,7 +32,7 @@ fn main() -> eframe::Result {
             .with_decorations(false) // titlebar digambar sendiri (kecil, ada ikon setting)
             .with_resizable(false) // menu ukurannya fix; jadi bisa diubah hanya saat layar HP tampil
             .with_icon(eframe::egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 })
-            .with_min_inner_size([240.0, 240.0]),
+            .with_min_inner_size([100.0, 100.0]),
         ..Default::default()
     };
     eframe::run_native(app::MAIN_TITLE, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
