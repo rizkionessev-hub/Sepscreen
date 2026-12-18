@@ -2,17 +2,30 @@
 mod adb;
 mod app;
 mod audio;
+mod hud;
 mod settings;
 mod stream;
+mod yuv;
+#[cfg(windows)]
+mod win;
+#[cfg(not(windows))]
+mod win {
+    pub fn setup_hud(_hud_title: &str, _main_title: &str) -> bool {
+        true
+    }
+}
 
 fn main() -> eframe::Result {
+    let menu = app::menu_size(false);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("SepScreen")
-            .with_inner_size([320.0, 290.0])
+            .with_title(app::MAIN_TITLE)
+            .with_inner_size(menu)
+            .with_decorations(false) // titlebar digambar sendiri (kecil, ada ikon setting)
+            .with_resizable(false) // menu ukurannya fix; jadi bisa diubah hanya saat layar HP tampil
             .with_icon(eframe::egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 })
             .with_min_inner_size([240.0, 240.0]),
         ..Default::default()
     };
-    eframe::run_native("SepScreen", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native(app::MAIN_TITLE, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }

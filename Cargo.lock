@@ -2281,6 +2281,7 @@ dependencies = [
  "cpal",
  "eframe",
  "openh264",
+ "windows-sys 0.59.0",
  "winresource",
 ]
 

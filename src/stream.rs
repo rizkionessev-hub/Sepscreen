@@ -5,9 +5,9 @@ use crate::settings::Settings;
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
 use std::io::Read;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,10 +32,35 @@ fn server_args(st: &Settings) -> Vec<String> {
     v
 }
 
+/// Bidang Y, U, V yang sudah dirapatkan (tanpa padding stride), untuk renderer GPU.
+pub struct Yuv {
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+}
+
 pub struct Frame {
     pub w: usize,
     pub h: usize,
+    /// terisi kalau renderer CPU
     pub rgba: Vec<u8>,
+    /// terisi kalau renderer GPU
+    pub yuv: Option<Yuv>,
+}
+
+fn pack(src: &[u8], stride: usize, w: usize, h: usize) -> Vec<u8> {
+    if stride == w {
+        return src[..(w * h).min(src.len())].to_vec();
+    }
+    let mut out = Vec::with_capacity(w * h);
+    for r in 0..h {
+        let a = r * stride;
+        if a + w > src.len() {
+            break;
+        }
+        out.extend_from_slice(&src[a..a + w]);
+    }
+    out
 }
 
 #[derive(Default)]
@@ -46,6 +71,12 @@ pub struct Shared {
     pub audio_msg: Mutex<String>,
     pub got_video: AtomicBool,
     pub finished: AtomicBool,
+    /// jumlah frame yang sudah dikirim ke layar (untuk hitung FPS)
+    pub frames: AtomicU64,
+    /// rata-rata (EMA) waktu dari NAL diterima sampai frame siap ditampilkan, mikrodetik
+    pub delay_us: AtomicU32,
+    /// RTT TCP ke HP (hanya WiFi), mikrodetik; u32::MAX = tidak ada
+    pub ping_us: AtomicU32,
 }
 
 pub struct Session {
@@ -56,7 +87,28 @@ pub struct Session {
 impl Session {
     pub fn start(serial: String, settings: Settings, ctx: eframe::egui::Context) -> Session {
         let shared = Arc::new(Shared::default());
+        shared.ping_us.store(u32::MAX, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
+        // ping: sambung TCP ke alamat adb HP (serial "ip:port"); USB tidak punya alamat jaringan
+        if let Ok(addr) = serial.parse::<SocketAddr>() {
+            let (sh, st) = (shared.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !st.load(Ordering::Relaxed) && !sh.finished.load(Ordering::Relaxed) {
+                    let t0 = Instant::now();
+                    let v = match TcpStream::connect_timeout(&addr, Duration::from_millis(1000)) {
+                        Ok(_) => t0.elapsed().as_micros().min(u32::MAX as u128 - 1) as u32,
+                        Err(_) => u32::MAX,
+                    };
+                    sh.ping_us.store(v, Ordering::Relaxed);
+                    for _ in 0..10 {
+                        if st.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
         let (sh, st) = (shared.clone(), stop.clone());
         std::thread::spawn(move || {
             if let Err(e) = run(&serial, &settings, &sh, &st, &ctx) {
@@ -203,11 +255,12 @@ fn stream(
     }
 
     // decoder di thread sendiri; pembaca jaringan tidak pernah menunggu decoder
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
     let backlog = Arc::new(AtomicUsize::new(0));
     {
         let (sh, ctx, backlog) = (sh.clone(), ctx.clone(), backlog.clone());
-        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog));
+        let gpu = settings.renderer == 0;
+        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu));
     }
 
     let mut pend: Vec<u8> = Vec::new();
@@ -215,7 +268,7 @@ fn stream(
         pend.extend_from_slice(data);
         split_nals(pend, flush, |nal| {
             backlog.fetch_add(1, Ordering::Relaxed);
-            let _ = tx.send(nal);
+            let _ = tx.send((Instant::now(), nal));
         });
     };
     push(&first, &mut pend, false);
@@ -288,17 +341,18 @@ fn nal_type(nal: &[u8]) -> u8 {
 }
 
 fn decode_loop(
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: mpsc::Receiver<(Instant, Vec<u8>)>,
     sh: Arc<Shared>,
     ctx: eframe::egui::Context,
     backlog: Arc<AtomicUsize>,
+    gpu: bool,
 ) {
     let Ok(mut dec) = Decoder::new() else {
         *sh.error.lock().unwrap() = Some("Gagal membuat decoder H.264.".into());
         return;
     };
     let mut skipping = false;
-    while let Ok(nal) = rx.recv() {
+    while let Ok((arrived, nal)) = rx.recv() {
         let left = backlog.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
         let t = nal_type(&nal);
         // HP/PC tidak kuat: antrean menumpuk -> loncat ke keyframe berikutnya supaya tidak makin telat (anti slow-motion)
@@ -315,9 +369,25 @@ fn decode_loop(
         match dec.decode(&nal) {
             Ok(Some(yuv)) if left == 0 => {
                 let (w, h) = yuv.dimensions();
-                let mut rgba = vec![0u8; w * h * 4];
-                yuv.write_rgba8(&mut rgba);
-                *sh.frame.lock().unwrap() = Some(Frame { w, h, rgba });
+                let frame = if gpu {
+                    let (ys, us, vs) = yuv.strides();
+                    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+                    Frame {
+                        w,
+                        h,
+                        rgba: Vec::new(),
+                        yuv: Some(Yuv { y: pack(yuv.y(), ys, w, h), u: pack(yuv.u(), us, cw, ch), v: pack(yuv.v(), vs, cw, ch) }),
+                    }
+                } else {
+                    let mut rgba = vec![0u8; w * h * 4];
+                    yuv.write_rgba8(&mut rgba);
+                    Frame { w, h, rgba, yuv: None }
+                };
+                *sh.frame.lock().unwrap() = Some(frame);
+                let us = arrived.elapsed().as_micros().min(u32::MAX as u128 - 1) as u32;
+                let old = sh.delay_us.load(Ordering::Relaxed);
+                sh.delay_us.store(if old == 0 { us } else { (old * 7 + us) / 8 }, Ordering::Relaxed);
+                sh.frames.fetch_add(1, Ordering::Relaxed);
                 sh.got_video.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             }

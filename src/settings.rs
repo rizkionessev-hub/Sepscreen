@@ -11,12 +11,40 @@ pub struct Settings {
     pub fps: u32,
     pub bitrate_mbps: u32,
     pub audio: bool,
+    /// 0 = GPU (shader), 1 = CPU
+    pub renderer: u8,
+    // overlay statistik (jendela terpisah, tidak ikut tertangkap Window Capture)
+    pub hud_on: bool,
+    pub hud_fps: bool,
+    pub hud_ping: bool,
+    pub hud_delay: bool,
+    pub hud_render: bool,
+    pub hud_graph: bool,
+    /// 0 kiri atas, 1 kanan atas, 2 kiri bawah, 3 kanan bawah
+    pub hud_corner: u8,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_size: 1024, fps: 30, bitrate_mbps: 6, audio: true }
+        Settings {
+            max_size: 1024,
+            fps: 30,
+            bitrate_mbps: 6,
+            audio: true,
+            renderer: 0,
+            hud_on: true,
+            hud_fps: true,
+            hud_ping: true,
+            hud_delay: true,
+            hud_render: false,
+            hud_graph: false,
+            hud_corner: 0,
+        }
     }
+}
+
+pub fn renderer_label(r: u8) -> &'static str {
+    if r == 0 { "GPU" } else { "CPU" }
 }
 
 pub fn size_label(s: u32) -> String {
@@ -41,6 +69,14 @@ impl Settings {
                     ("fps", v) => s.fps = v.parse().unwrap_or(s.fps),
                     ("bitrate_mbps", v) => s.bitrate_mbps = v.parse().unwrap_or(s.bitrate_mbps),
                     ("audio", v) => s.audio = v != "0",
+                    ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(1)).unwrap_or(s.renderer),
+                    ("hud_on", v) => s.hud_on = v != "0",
+                    ("hud_fps", v) => s.hud_fps = v != "0",
+                    ("hud_ping", v) => s.hud_ping = v != "0",
+                    ("hud_delay", v) => s.hud_delay = v != "0",
+                    ("hud_render", v) => s.hud_render = v != "0",
+                    ("hud_graph", v) => s.hud_graph = v != "0",
+                    ("hud_corner", v) => s.hud_corner = v.parse::<u8>().map(|c| c.min(3)).unwrap_or(s.hud_corner),
                     _ => {}
                 }
             }
@@ -50,8 +86,19 @@ impl Settings {
 
     pub fn save(&self) {
         let txt = format!(
-            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\n",
-            self.max_size, self.fps, self.bitrate_mbps, self.audio as u8
+            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
+            self.max_size,
+            self.fps,
+            self.bitrate_mbps,
+            self.audio as u8,
+            self.renderer,
+            self.hud_on as u8,
+            self.hud_fps as u8,
+            self.hud_ping as u8,
+            self.hud_delay as u8,
+            self.hud_render as u8,
+            self.hud_graph as u8,
+            self.hud_corner
         );
         let _ = std::fs::write(path(), txt);
     }
