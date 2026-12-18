@@ -1,0 +1,33 @@
+name: Build SepScreen (Windows)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Ambil ADB (platform-tools resmi Google)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://dl.google.com/android/repository/platform-tools-latest-windows.zip -OutFile pt.zip
+          Expand-Archive pt.zip -DestinationPath pt
+          New-Item -ItemType Directory -Force -Path dist/SepScreen/adb | Out-Null
+          Copy-Item pt/platform-tools/adb.exe, pt/platform-tools/AdbWinApi.dll, pt/platform-tools/AdbWinUsbApi.dll dist/SepScreen/adb/
+          Copy-Item target/release/sepscreen.exe dist/SepScreen/
+          Copy-Item README.md dist/SepScreen/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SepScreen-windows
+          path: dist/SepScreen
