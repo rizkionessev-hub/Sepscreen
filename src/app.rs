@@ -1,5 +1,6 @@
 use crate::adb::{self, Device};
-use crate::stream::{Preset, Session};
+use crate::settings::{self, Settings};
+use crate::stream::Session;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -7,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
-const MENU_SIZE: Vec2 = Vec2::new(320.0, 320.0);
 
 enum Job {
     Wifi(Receiver<Result<usize, String>>),
@@ -22,7 +22,9 @@ pub struct App {
     tex: Option<egui::TextureHandle>,
     status: String,
     job: Option<Job>,
-    preset: Preset,
+    settings: Settings,
+    last_dims: Option<(usize, usize)>,
+    audio_seen: Option<f64>,
     show_opts: bool,
     pair_addr: String,
     pair_code: String,
@@ -61,7 +63,9 @@ impl App {
             tex: None,
             status: String::new(),
             job: None,
-            preset: Preset::Seimbang,
+            settings: Settings::load(),
+            last_dims: None,
+            audio_seen: None,
             show_opts: false,
             pair_addr: String::new(),
             pair_code: String::new(),
@@ -72,7 +76,7 @@ impl App {
     fn start(&mut self, serial: String, ctx: &egui::Context) {
         self.status = "Menghubungkan...".into();
         self.paused.store(true, Ordering::Relaxed);
-        self.session = Some(Session::start(serial, self.preset, ctx.clone()));
+        self.session = Some(Session::start(serial, self.settings.clone(), ctx.clone()));
     }
 
     fn stop(&mut self, ctx: &egui::Context) {
@@ -82,7 +86,20 @@ impl App {
         self.paused.store(false, Ordering::Relaxed);
         self.tex = None;
         self.resized = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MENU_SIZE));
+        self.last_dims = None;
+        self.audio_seen = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
+    }
+
+    fn menu_size(&self) -> Vec2 {
+        Vec2::new(320.0, if self.show_opts { 560.0 } else { 320.0 })
+    }
+
+    fn set_opts(&mut self, ctx: &egui::Context, on: bool) {
+        self.show_opts = on;
+        if self.session.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
+        }
     }
 
     fn pick(&self, wifi: bool) -> Option<String> {
@@ -128,7 +145,7 @@ impl App {
                             Some(s) => self.start(s, ctx),
                             None => {
                                 self.status = "HP WiFi tidak ditemukan. Nyalakan Debugging nirkabel; kalau baru pertama, lakukan pairing di Opsi.".into();
-                                self.show_opts = true;
+                                self.set_opts(ctx, true);
                             }
                         },
                         Err(e) => self.status = e,
@@ -154,7 +171,8 @@ impl App {
                 ui.label(RichText::new("SepScreen").strong().size(17.0).color(ACCENT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Opsi").clicked() {
-                        self.show_opts = !self.show_opts;
+                        let on = !self.show_opts;
+                        self.set_opts(ctx, on);
                     }
                 });
             });
@@ -222,13 +240,33 @@ impl App {
 
             if self.show_opts {
                 ui.separator();
-                egui::ComboBox::from_label("Kualitas")
-                    .selected_text(self.preset.label().split(' ').next().unwrap_or(""))
+                let before = self.settings.clone();
+                egui::ComboBox::from_label("Resolusi")
+                    .selected_text(settings::size_label(self.settings.max_size))
                     .show_ui(ui, |ui| {
-                        for p in Preset::ALL {
-                            ui.selectable_value(&mut self.preset, p, p.label());
+                        for v in settings::SIZES {
+                            ui.selectable_value(&mut self.settings.max_size, v, settings::size_label(v));
                         }
                     });
+                egui::ComboBox::from_label("FPS")
+                    .selected_text(format!("{} fps", self.settings.fps))
+                    .show_ui(ui, |ui| {
+                        for v in settings::FPS {
+                            ui.selectable_value(&mut self.settings.fps, v, format!("{v} fps"));
+                        }
+                    });
+                egui::ComboBox::from_label("Bitrate")
+                    .selected_text(format!("{} Mbps", self.settings.bitrate_mbps))
+                    .show_ui(ui, |ui| {
+                        for v in settings::BITRATES {
+                            ui.selectable_value(&mut self.settings.bitrate_mbps, v, format!("{v} Mbps"));
+                        }
+                    });
+                ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
+                if self.settings.audio != before.audio || self.settings != before {
+                    self.settings.save();
+                }
+                ui.add_space(4.0);
                 ui.label(RichText::new("Pairing (sekali saja)").small().weak());
                 ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("IP:port pairing").desired_width(f32::INFINITY));
                 ui.horizontal(|ui| {
@@ -257,11 +295,23 @@ impl App {
                     Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                     None => self.tex = Some(ctx.load_texture("layar", img, egui::TextureOptions::LINEAR)),
                 }
-                if !self.resized {
-                    self.resized = true;
+                if self.last_dims != Some((f.w, f.h)) {
+                    // HP diputar (atau baru tersambung): pertahankan tinggi jendela, lebar mengikuti bentuk layar
                     let a = f.w as f32 / f.h as f32;
-                    let size = if a < 1.0 { Vec2::new(640.0 * a, 640.0) } else { Vec2::new(960.0, 960.0 / a) };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    let (cur_h, mon) = ctx.input(|i| {
+                        let v = i.viewport();
+                        (v.inner_rect.map(|r| r.height()), v.monitor_size)
+                    });
+                    let mon = mon.unwrap_or(Vec2::new(1920.0, 1080.0));
+                    let mut h = if self.last_dims.is_some() { cur_h.unwrap_or(640.0) } else { 640.0 };
+                    h = h.clamp(320.0, mon.y * 0.88);
+                    let mut w = h * a;
+                    if w > mon.x * 0.92 {
+                        w = mon.x * 0.92;
+                        h = w / a;
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w.max(200.0), h.max(200.0))));
+                    self.last_dims = Some((f.w, f.h));
                 }
             }
         }
@@ -279,7 +329,24 @@ impl App {
                     Color32::WHITE,
                 );
             }
-            let _ = avail;
+            // pesan audio (hilang sendiri setelah 7 detik)
+            if let Some(sess) = &self.session {
+                let msg = sess.shared.audio_msg.lock().unwrap().clone();
+                if !msg.is_empty() {
+                    let now = ui.ctx().input(|i| i.time);
+                    let t0 = *self.audio_seen.get_or_insert(now);
+                    if now - t0 < 7.0 {
+                        ui.painter().text(
+                            avail.left_bottom() + Vec2::new(8.0, -8.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            msg,
+                            egui::FontId::proportional(12.0),
+                            Color32::from_rgb(250, 204, 21),
+                        );
+                        ui.ctx().request_repaint_after(Duration::from_millis(500));
+                    }
+                }
+            }
         });
         if close {
             self.status.clear();

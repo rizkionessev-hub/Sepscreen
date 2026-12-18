@@ -1,6 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 mod adb;
 mod app;
+mod audio;
+mod settings;
 mod stream;
 
 fn main() -> eframe::Result {

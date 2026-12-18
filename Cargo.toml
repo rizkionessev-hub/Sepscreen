@@ -7,6 +7,7 @@ description = "SepScreen - mirror layar HP Android ke PC, ringan, lewat ADB (USB
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 openh264 = "0.9"
+cpal = "0.15"
 
 [profile.release]
 opt-level = 3

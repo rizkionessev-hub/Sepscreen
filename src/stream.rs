@@ -1,5 +1,7 @@
 //! Alur video: push server scrcpy -> jalankan di HP -> baca H.264 mentah lewat adb forward -> decode -> frame RGBA.
 use crate::adb;
+use crate::audio;
+use crate::settings::Settings;
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
 use std::io::Read;
@@ -15,30 +17,19 @@ const SERVER_JAR: &[u8] = include_bytes!("../assets/scrcpy-server.jar");
 const SERVER_VERSION: &str = "5.1";
 const REMOTE_JAR: &str = "/data/local/tmp/sepscreen-server.jar";
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Preset {
-    Hemat,
-    Seimbang,
-    Tajam,
-}
-
-impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Hemat, Preset::Seimbang, Preset::Tajam];
-    pub fn label(self) -> &'static str {
-        match self {
-            Preset::Hemat => "Hemat (720p, 3 Mbps, 30 fps)",
-            Preset::Seimbang => "Seimbang (1024p, 6 Mbps, 30 fps)",
-            Preset::Tajam => "Tajam (1920p, 12 Mbps, 60 fps)",
-        }
+fn server_args(st: &Settings) -> Vec<String> {
+    let mut v = vec![
+        format!("max_size={}", st.max_size),
+        format!("video_bit_rate={}", st.bitrate_mbps * 1_000_000),
+        format!("max_fps={}", st.fps),
+    ];
+    if st.audio {
+        v.push("audio=true".into());
+        v.push("audio_codec=raw".into());
+    } else {
+        v.push("audio=false".into());
     }
-    fn args(self) -> [String; 3] {
-        let (s, b, f) = match self {
-            Preset::Hemat => (720, 3_000_000, 30),
-            Preset::Seimbang => (1024, 6_000_000, 30),
-            Preset::Tajam => (1920, 12_000_000, 60),
-        };
-        [format!("max_size={s}"), format!("video_bit_rate={b}"), format!("max_fps={f}")]
-    }
+    v
 }
 
 pub struct Frame {
@@ -52,6 +43,7 @@ pub struct Shared {
     pub frame: Mutex<Option<Frame>>,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    pub audio_msg: Mutex<String>,
     pub got_video: AtomicBool,
     pub finished: AtomicBool,
 }
@@ -62,12 +54,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(serial: String, preset: Preset, ctx: eframe::egui::Context) -> Session {
+    pub fn start(serial: String, settings: Settings, ctx: eframe::egui::Context) -> Session {
         let shared = Arc::new(Shared::default());
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&serial, preset, &sh, &st, &ctx) {
+            if let Err(e) = run(&serial, &settings, &sh, &st, &ctx) {
                 if !st.load(Ordering::Relaxed) {
                     *sh.error.lock().unwrap() = Some(e);
                 }
@@ -89,7 +81,7 @@ fn set_status(sh: &Shared, s: &str) {
 
 fn run(
     serial: &str,
-    preset: Preset,
+    settings: &Settings,
     sh: &Arc<Shared>,
     stop: &Arc<AtomicBool>,
     ctx: &eframe::egui::Context,
@@ -111,13 +103,15 @@ fn run(
     adb::run(&["-s", serial, "forward", &fwd, "localabstract:scrcpy"])?;
 
     set_status(sh, "Menjalankan server di HP...");
-    let [a1, a2, a3] = preset.args();
+    let extra = server_args(settings);
     let classpath = format!("CLASSPATH={REMOTE_JAR}");
-    let mut child: Child = adb::command(&[
+    let mut args: Vec<&str> = vec![
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server",
-        SERVER_VERSION, "tunnel_forward=true", "audio=false", "control=false", "cleanup=false",
-        "raw_stream=true", "video_codec_options=i-frame-interval=2", &a1, &a2, &a3,
-    ])
+        SERVER_VERSION, "tunnel_forward=true", "control=false", "cleanup=false",
+        "raw_stream=true", "video_codec_options=i-frame-interval=2",
+    ];
+    args.extend(extra.iter().map(|x| x.as_str()));
+    let mut child: Child = adb::command(&args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -149,7 +143,7 @@ fn run(
         });
     }
 
-    let result = stream(port, sh, stop, ctx, &log);
+    let result = stream(port, settings, sh, stop, ctx, &log);
 
     let _ = child.kill();
     let _ = child.wait();
@@ -165,6 +159,7 @@ fn last_log(log: &Arc<Mutex<String>>) -> String {
 
 fn stream(
     port: u16,
+    settings: &Settings,
     sh: &Arc<Shared>,
     stop: &Arc<AtomicBool>,
     ctx: &eframe::egui::Context,
@@ -175,15 +170,19 @@ fn stream(
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut first: Vec<u8> = Vec::new();
     let mut sock: Option<TcpStream> = None;
+    let mut audio_sock: Option<TcpStream> = None;
     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+        // urutan server: socket video dulu, baru audio; server baru mulai kirim setelah keduanya tersambung
         if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
             let _ = s.set_nodelay(true);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
+            let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
+            let a = if settings.audio { TcpStream::connect(("127.0.0.1", port)).ok() } else { None };
             let mut b = [0u8; 65536];
             match s.read(&mut b) {
                 Ok(n) if n > 0 => {
                     first.extend_from_slice(&b[..n]);
                     sock = Some(s);
+                    audio_sock = a;
                     break;
                 }
                 _ => {}
@@ -199,6 +198,9 @@ fn stream(
         if l.is_empty() { "Server di HP tidak merespon.".to_string() } else { format!("Server HP gagal: {l}") }
     })?;
     let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
+    if let Some(a) = audio_sock {
+        audio::spawn(a, stop.clone(), sh.clone());
+    }
 
     // decoder di thread sendiri; pembaca jaringan tidak pernah menunggu decoder
     let (tx, rx) = mpsc::channel::<Vec<u8>>();

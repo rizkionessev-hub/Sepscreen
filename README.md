@@ -12,8 +12,13 @@ Satu file `sepscreen.exe` + folder `adb`. Tidak ada instalasi lain.
 ### WiFi pertama kali (pairing, sekali saja per PC)
 HP: Debugging nirkabel → *Pasangkan perangkat dengan kode penyambungan*. Di SepScreen buka **Opsi**, isi `IP:port pairing` dan kode 6 digit, tekan **Pair**. Setelah itu cukup tombol **WiFi**.
 
+### Opsi (tersimpan otomatis di `sepscreen.cfg`)
+- **Resolusi**: 480p sampai 1920p, atau *Asli HP*. **FPS**: 15 sampai 60. **Bitrate**: 1 sampai 20 Mbps. Ketiganya dipilih terpisah.
+- **Suara HP**: audio HP diputar di speaker PC (butuh Android 11 ke atas). Matikan kalau WiFi lemah.
+- Rotasi: saat HP diputar ke landscape/portrait, jendela otomatis menyesuaikan (tinggi tetap, lebar mengikuti), jadi tidak mengecil.
+
 ### Kalau di WiFi 2,4 GHz masih patah-patah
-Buka **Opsi** → **Kualitas** → pilih **Hemat** (720p, 3 Mbps). Kalau antrean video menumpuk, SepScreen otomatis loncat ke keyframe berikutnya, jadi tidak jadi slow motion yang makin telat.
+Coba resolusi 720p, 3 Mbps, 30 fps, dan matikan Suara HP. Kalau antrean video menumpuk, SepScreen otomatis loncat ke keyframe berikutnya, jadi tidak jadi slow motion yang makin telat.
 
 ## Build
 Otomatis lewat GitHub Actions (`.github/workflows/build.yml`): push ke `main`, lalu ambil hasil di tab Actions → artifact **SepScreen-windows** (sudah berisi `adb`).
@@ -25,7 +30,7 @@ Manual: Rust 1.81+, `cargo build --release`, lalu taruh folder `adb` (dari Andro
 - Versi server harus sama dengan `SERVER_VERSION` di `src/stream.rs`. Kalau mengganti jar, ganti juga konstanta itu.
 
 ## Status
-Versi awal: hanya menampilkan layar (belum ada kontrol sentuh/keyboard dan audio).
-Belum diuji di HP sungguhan; yang sudah diuji: kompilasi dan pipeline decode (`cargo test`).
+Menampilkan layar dan suara (belum ada kontrol sentuh/keyboard).
+Audio memakai PCM mentah 48 kHz stereo (sekitar 1,5 Mbps), tanpa decoder tambahan.
 
 Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0); OpenH264 © Cisco (BSD).
