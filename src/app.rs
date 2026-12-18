@@ -10,43 +10,89 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-// tema ala menu Valorant: navy gelap, merah #FF4655, putih tulang, sudut tajam
-const RED: Color32 = Color32::from_rgb(255, 70, 85);
-const BG: Color32 = Color32::from_rgb(15, 25, 35);
-const BG_DARK: Color32 = Color32::from_rgb(10, 17, 25);
-const CARD: Color32 = Color32::from_rgb(24, 36, 49);
-const LINE: Color32 = Color32::from_rgb(52, 66, 80);
-const TEXT: Color32 = Color32::from_rgb(236, 232, 225);
-const MUTED: Color32 = Color32::from_rgb(129, 139, 148);
+// tema dari logo: hijau emerald gelap + mint, sudut tajam ala menu Valorant
+const ACCENT: Color32 = Color32::from_rgb(5, 186, 145);
+const ACCENT_HI: Color32 = Color32::from_rgb(52, 214, 176);
+const ACCENT_LO: Color32 = Color32::from_rgb(2, 140, 108);
+const BG: Color32 = Color32::from_rgb(9, 24, 22);
+const BG_DARK: Color32 = Color32::from_rgb(5, 15, 14);
+const CARD: Color32 = Color32::from_rgb(14, 37, 33);
+const CARD_HI: Color32 = Color32::from_rgb(21, 54, 48);
+const LINE: Color32 = Color32::from_rgb(34, 70, 62);
+const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
+const MUTED: Color32 = Color32::from_rgb(118, 150, 141);
+const ERR: Color32 = Color32::from_rgb(255, 99, 99);
 pub const MAIN_TITLE: &str = "SepScreen";
 const HUD_TITLE: &str = "SepScreen HUD";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
-/// Ukuran jendela menu (fix, tidak bisa diubah). Tinggi sudah termasuk titlebar.
-pub fn menu_size(pair: bool) -> Vec2 {
-    Vec2::new(352.0, TITLE_H + if pair { 400.0 } else { 290.0 })
+/// Lebar menu tetap; tinggi menyesuaikan isi (dihitung tiap frame, lihat `App::menu`).
+const MENU_W: f32 = 352.0;
+const MENU_H_DEFAULT: f32 = TITLE_H + 214.0;
+
+pub fn menu_size() -> Vec2 {
+    Vec2::new(MENU_W, MENU_H_DEFAULT)
 }
 
-/// Tombol merah dengan dua sudut dipotong (kiri atas, kanan bawah) seperti tombol di Valorant.
-fn valo_button(ui: &mut egui::Ui, size: Vec2, text: &str, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    let down = enabled && resp.is_pointer_button_down_on();
+/// Ikon WiFi: titik + tiga busur.
+fn icon_wifi(p: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.6_f32, col);
+    let o = c + Vec2::new(0.0, 5.0);
+    p.circle_filled(o, 1.5, col);
+    for r in [4.5_f32, 8.0, 11.5] {
+        let pts: Vec<Pos2> = (0..=12)
+            .map(|i| {
+                let a = (-135.0_f32 + 90.0 * i as f32 / 12.0).to_radians();
+                o + Vec2::new(a.cos(), a.sin()) * r
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, st));
+    }
+}
+
+/// Ikon USB: batang dengan ujung panah, cabang kotak dan bulat.
+fn icon_usb(p: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.5_f32, col);
+    let bot = c + Vec2::new(0.0, 7.0);
+    let top = c + Vec2::new(0.0, -8.0);
+    p.circle_filled(bot, 2.4, col);
+    p.line_segment([bot, top + Vec2::new(0.0, 2.0)], st);
+    p.add(egui::Shape::convex_polygon(
+        vec![top, top + Vec2::new(-3.0, 4.0), top + Vec2::new(3.0, 4.0)],
+        col,
+        Stroke::NONE,
+    ));
+    // cabang kiri -> kotak
+    let l = c + Vec2::new(-5.5, -2.5);
+    p.line_segment([c + Vec2::new(0.0, 2.0), c + Vec2::new(-5.5, 0.0)], st);
+    p.line_segment([c + Vec2::new(-5.5, 0.0), l], st);
+    p.rect_filled(Rect::from_center_size(l + Vec2::new(0.0, -1.0), Vec2::splat(3.4)), 0.0, col);
+    // cabang kanan -> bulat
+    let r = c + Vec2::new(5.5, -4.5);
+    p.line_segment([c + Vec2::new(0.0, -1.0), c + Vec2::new(5.5, -3.0)], st);
+    p.line_segment([c + Vec2::new(5.5, -3.0), r], st);
+    p.circle_filled(r + Vec2::new(0.0, -1.0), 2.0, col);
+}
+
+/// Tombol hijau kecil "Connect" (dua sudut dipotong) di kanan baris HP.
+fn connect_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, enabled: bool) -> egui::Response {
+    let resp = ui.interact(rect, id, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let fill = if !enabled {
-        Color32::from_rgb(70, 40, 50)
-    } else if down {
-        Color32::from_rgb(214, 52, 66)
+        Color32::from_rgb(24, 58, 51)
+    } else if resp.is_pointer_button_down_on() {
+        ACCENT_LO
     } else if resp.hovered() {
-        Color32::from_rgb(255, 98, 111)
+        ACCENT_HI
     } else {
-        RED
+        ACCENT
     };
-    let c = 10.0;
+    let c = 6.0;
     let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
     let pts = vec![Pos2::new(l, t + c), Pos2::new(l + c, t), Pos2::new(r, t), Pos2::new(r, b - c), Pos2::new(r - c, b), Pos2::new(l, b)];
     ui.painter().add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
-    let tc = if enabled { Color32::WHITE } else { Color32::from_gray(140) };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), tc);
+    let tc = if enabled { BG_DARK } else { Color32::from_gray(120) };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Connect", egui::FontId::proportional(12.0), tc);
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -65,9 +111,9 @@ fn apply_theme(ctx: &egui::Context) {
     v.extreme_bg_color = BG_DARK;
     v.faint_bg_color = CARD;
     v.window_stroke = Stroke::new(1.0_f32, LINE);
-    v.selection.bg_fill = RED;
+    v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.hyperlink_color = RED;
+    v.hyperlink_color = ACCENT;
     v.widgets.noninteractive.bg_fill = BG;
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
@@ -78,17 +124,17 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.inactive.weak_bg_fill = CARD;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(33, 48, 64);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(33, 48, 64);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, RED);
+    v.widgets.hovered.bg_fill = CARD_HI;
+    v.widgets.hovered.weak_bg_fill = CARD_HI;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.widgets.active.bg_fill = Color32::from_rgb(214, 52, 66);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(214, 52, 66);
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, RED);
+    v.widgets.active.bg_fill = ACCENT_LO;
+    v.widgets.active.weak_bg_fill = ACCENT_LO;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.widgets.open.bg_fill = CARD;
     v.widgets.open.weak_bg_fill = CARD;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, RED);
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     ctx.set_visuals(v);
 }
 
@@ -109,7 +155,7 @@ fn titlebar(ui: &mut egui::Ui, bar: Rect, title: bool) -> Tb {
     }
     if title {
         let cy = bar.center().y;
-        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(bar.left() + 12.0, cy), Vec2::splat(6.0)), 0.0, RED);
+        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(bar.left() + 12.0, cy), Vec2::splat(6.0)), 0.0, ACCENT);
         ui.painter().text(
             Pos2::new(bar.left() + 22.0, cy),
             egui::Align2::LEFT_CENTER,
@@ -189,7 +235,6 @@ fn edge_resize(ui: &egui::Ui, rect: Rect) -> Option<egui::ResizeDirection> {
 }
 
 enum Job {
-    Wifi(Receiver<Result<usize, String>>),
     Pair(Receiver<Result<String, String>>),
 }
 
@@ -208,6 +253,8 @@ pub struct App {
     pair_addr: String,
     pair_code: String,
     resized: bool,
+    menu_h: f32,
+    active_renderer: u8,
     stats: Stats,
     gpu: String,
     show_hud_menu: bool,
@@ -239,16 +286,24 @@ impl App {
         let paused = Arc::new(AtomicBool::new(false));
         {
             let (d, p, ctx) = (devices.clone(), paused.clone(), cc.egui_ctx.clone());
-            std::thread::spawn(move || loop {
-                if !p.load(Ordering::Relaxed) {
-                    let list = adb::devices();
-                    let mut g = d.lock().unwrap();
-                    if *g != list {
-                        *g = list;
-                        ctx.request_repaint();
+            std::thread::spawn(move || {
+                let mut n: u32 = 0;
+                loop {
+                    if !p.load(Ordering::Relaxed) {
+                        // HP dengan debugging nirkabel dicari & disambung otomatis (tiap ~6 detik), jadi muncul di daftar
+                        if n % 3 == 0 {
+                            let _ = adb::connect_wifi();
+                        }
+                        let list = adb::devices();
+                        let mut g = d.lock().unwrap();
+                        if *g != list {
+                            *g = list;
+                            ctx.request_repaint();
+                        }
                     }
+                    n = n.wrapping_add(1);
+                    std::thread::sleep(Duration::from_millis(2000));
                 }
-                std::thread::sleep(Duration::from_millis(2000));
             });
         }
         App {
@@ -266,6 +321,8 @@ impl App {
             pair_addr: String::new(),
             pair_code: String::new(),
             resized: false,
+            menu_h: 0.0,
+            active_renderer: 0,
             stats: Stats::new(""),
             gpu,
             show_hud_menu: false,
@@ -286,6 +343,7 @@ impl App {
         if self.yuv.is_none() {
             st.renderer = 1;
         }
+        self.active_renderer = st.renderer;
         self.session = Some(Session::start(serial, st, ctx.clone()));
     }
 
@@ -305,74 +363,16 @@ impl App {
     }
 
     fn menu_size(&self) -> Vec2 {
-        menu_size(self.show_pair)
+        if self.menu_h > 0.0 { Vec2::new(MENU_W, self.menu_h) } else { menu_size() }
     }
 
-    fn set_pair(&mut self, ctx: &egui::Context, on: bool) {
-        self.show_pair = on;
-        if self.session.is_none() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
-        }
-    }
-
-    fn pick(&self, wifi: bool) -> Option<String> {
-        let list = self.devices.lock().unwrap();
-        if let Some(sel) = &self.selected {
-            if let Some(d) = list.iter().find(|d| &d.serial == sel && d.wifi == wifi && d.ready) {
-                return Some(d.serial.clone());
-            }
-        }
-        list.iter().find(|d| d.wifi == wifi && d.ready).map(|d| d.serial.clone())
-    }
-
-    fn click_usb(&mut self, ctx: &egui::Context) {
-        match self.pick(false) {
-            Some(s) => self.start(s, ctx),
-            None => self.status = "Tidak ada HP lewat USB. Colok kabel & aktifkan USB debugging.".into(),
-        }
-    }
-
-    fn click_wifi(&mut self, ctx: &egui::Context) {
-        if let Some(s) = self.pick(true) {
-            return self.start(s, ctx);
-        }
-        self.status = "Mencari HP (debugging nirkabel)...".into();
-        let (tx, rx) = channel();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(adb::connect_wifi());
-            c.request_repaint();
-        });
-        self.job = Some(Job::Wifi(rx));
-    }
-
-    fn poll_job(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.job else { return };
-        match job {
-            Job::Wifi(rx) => {
-                if let Ok(res) = rx.try_recv() {
-                    self.job = None;
-                    *self.devices.lock().unwrap() = adb::devices();
-                    match res {
-                        Ok(_) => match self.pick(true) {
-                            Some(s) => self.start(s, ctx),
-                            None => {
-                                self.status = "HP WiFi tidak ditemukan. Nyalakan Debugging nirkabel; kalau baru pertama, isi pairing di bawah.".into();
-                                self.set_pair(ctx, true);
-                            }
-                        },
-                        Err(e) => self.status = e,
-                    }
-                }
-            }
-            Job::Pair(rx) => {
-                if let Ok(res) = rx.try_recv() {
-                    self.job = None;
-                    self.status = match res {
-                        Ok(m) | Err(m) => m,
-                    };
-                }
-            }
+    fn poll_job(&mut self) {
+        let Some(Job::Pair(rx)) = &self.job else { return };
+        if let Ok(res) = rx.try_recv() {
+            self.job = None;
+            self.status = match res {
+                Ok(m) | Err(m) => m,
+            };
         }
     }
 
@@ -388,37 +388,53 @@ impl App {
                 act = titlebar(ui, bar, true);
             });
         self.handle_titlebar(ctx, act);
+        let mut used_bottom = 0.0_f32;
         egui::CentralPanel::default().show(ctx, |ui| {
-            // daftar HP
+            // daftar HP: tiap baris = ikon (USB/WiFi) + nama + tombol hijau Connect
             egui::Frame::NONE
                 .fill(CARD)
                 .stroke(Stroke::new(1.0_f32, LINE))
                 .inner_margin(4.0)
                 .show(ui, |ui| {
-                    ui.set_min_height(110.0);
+                    ui.set_min_height(104.0);
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(104.0).show(ui, |ui| {
                         let list = self.devices.lock().unwrap().clone();
                         if list.is_empty() {
-                            ui.add_space(38.0);
+                            ui.add_space(36.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(RichText::new("BELUM ADA HP TERDETEKSI").small().color(MUTED));
                             });
                         }
                         for d in list {
                             let sel = self.selected.as_deref() == Some(&d.serial);
-                            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
-                            let p = ui.painter();
+                            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), egui::Sense::click());
                             if sel {
-                                p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(255, 70, 85, 38));
-                                p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, RED);
+                                ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(5, 186, 145, 38));
+                                ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, ACCENT);
                             } else if r.hovered() {
-                                p.rect_filled(rect, 0.0, Color32::from_rgb(33, 48, 64));
+                                ui.painter().rect_filled(rect, 0.0, CARD_HI);
                             }
-                            let tag = if d.wifi { "WIFI" } else { "USB" };
-                            p.text(rect.left_center() + Vec2::new(12.0, 0.0), egui::Align2::LEFT_CENTER, &d.name, egui::FontId::proportional(14.0), TEXT);
-                            p.text(rect.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, tag, egui::FontId::proportional(11.0), if sel { RED } else { MUTED });
-                            if r.clicked() {
+                            let icon_col = if sel { ACCENT_HI } else { MUTED };
+                            let ic = rect.left_center() + Vec2::new(20.0, 0.0);
+                            if d.wifi {
+                                icon_wifi(ui.painter(), ic, icon_col);
+                            } else {
+                                icon_usb(ui.painter(), ic, icon_col);
+                            }
+                            ui.painter().text(
+                                rect.left_center() + Vec2::new(38.0, 0.0),
+                                egui::Align2::LEFT_CENTER,
+                                &d.name,
+                                egui::FontId::proportional(14.0),
+                                TEXT,
+                            );
+                            let btn = Rect::from_center_size(rect.right_center() - Vec2::new(8.0 + 34.0, 0.0), Vec2::new(68.0, 22.0));
+                            let go = connect_button(ui, egui::Id::new(("connect", &d.serial)), btn, !busy && d.ready);
+                            if go.clicked() {
+                                self.selected = Some(d.serial.clone());
+                                self.start(d.serial.clone(), ctx);
+                            } else if r.clicked() {
                                 self.selected = Some(d.serial.clone());
                             }
                             if r.double_clicked() && !busy && d.ready {
@@ -428,32 +444,21 @@ impl App {
                     });
                 });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let color = if self.status.contains("gagal") || self.status.contains("Tidak") || self.status.contains("terputus") {
-                RED
+                ERR
             } else {
                 MUTED
             };
-            ui.add(egui::Label::new(RichText::new(&self.status).small().color(color)).wrap());
-            ui.add_space(4.0);
-
-            // dua tombol
-            let w = (ui.available_width() - 8.0) / 2.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if valo_button(ui, Vec2::new(w, 40.0), "USB", !busy).clicked() {
-                    self.click_usb(ctx);
-                }
-                if valo_button(ui, Vec2::new(w, 40.0), "WIFI", !busy).clicked() {
-                    self.click_wifi(ctx);
-                }
-            });
+            // satu baris selalu dipesan supaya tinggi jendela tidak loncat-loncat saat status muncul/hilang
+            let msg = if self.status.is_empty() { " ".to_string() } else { self.status.clone() };
+            ui.add(egui::Label::new(RichText::new(msg).small().color(color)).wrap());
             if connecting && ui.button("Batal").clicked() {
                 self.status.clear();
                 self.stop(ctx);
             }
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let before = self.settings.clone();
             let w = (ui.available_width() - 18.0) / 4.0;
             ui.horizontal(|ui| {
@@ -503,10 +508,15 @@ impl App {
                 self.settings.save();
             }
 
+            // pairing WiFi (sekali saja per PC): disembunyikan, dibuka dari link kecil ini
+            let arrow = if self.show_pair { "v" } else { ">" };
+            let toggle = ui
+                .add(egui::Label::new(RichText::new(format!("{arrow} PAIRING WIFI (SEKALI SAJA)")).small().color(MUTED)).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if toggle.clicked() {
+                self.show_pair = !self.show_pair;
+            }
             if self.show_pair {
-                ui.separator();
-                ui.add_space(4.0);
-                ui.label(RichText::new("PAIRING (SEKALI SAJA)").small().color(MUTED));
                 ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("IP:port pairing").desired_width(f32::INFINITY));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.pair_code).hint_text("Kode 6 digit").desired_width(110.0));
@@ -515,7 +525,11 @@ impl App {
                         let (tx, rx) = channel();
                         let cx = ctx.clone();
                         std::thread::spawn(move || {
-                            let _ = tx.send(adb::pair(&a, &c));
+                            let r = adb::pair(&a, &c);
+                            if r.is_ok() {
+                                let _ = adb::connect_wifi();
+                            }
+                            let _ = tx.send(r);
                             cx.request_repaint();
                         });
                         self.job = Some(Job::Pair(rx));
@@ -523,7 +537,16 @@ impl App {
                     }
                 });
             }
+            used_bottom = ui.min_rect().bottom();
         });
+
+        // pangkas jendela sesuai isi: tidak ada area kosong di bawah
+        let want = (used_bottom + 8.0).ceil();
+        if want > TITLE_H + 40.0 && (want - self.menu_h).abs() > 0.5 {
+            self.menu_h = want;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(MENU_W, want)));
+        }
+
         // garis tepi tipis (jendela tanpa bingkai Windows); hanya di menu supaya tidak ikut tertangkap OBS
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("win_border"))).rect_stroke(
             ctx.screen_rect().shrink(0.5),
@@ -532,7 +555,7 @@ impl App {
             egui::StrokeKind::Inside,
         );
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("win_accent")))
-            .rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(30.0, 2.0)), 0.0, RED);
+            .rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(30.0, 2.0)), 0.0, ACCENT);
     }
 
     fn handle_titlebar(&mut self, ctx: &egui::Context, act: Tb) {
@@ -561,7 +584,7 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::NONE.fill(BG).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(10.0).show(ui, |ui| {
                     ui.set_width(190.0);
-                    ui.label(RichText::new("OVERLAY STATISTIK").small().strong().color(RED));
+                    ui.label(RichText::new("OVERLAY STATISTIK").small().strong().color(ACCENT));
                     ui.add_space(2.0);
                     ui.checkbox(&mut st.hud_on, "Tampilkan overlay");
                     ui.add_enabled_ui(st.hud_on, |ui| {
@@ -600,7 +623,8 @@ impl App {
     /// dan dikecualikan dari capture lewat Windows API, FPS/ping tidak terbaca di OBS.
     fn hud_window(&mut self, ctx: &egui::Context, streaming: bool) {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
-        let rows = hud::rows(&self.settings, &self.stats, &self.gpu);
+        let renderer_name = if self.active_renderer == 0 { self.gpu.clone() } else { "CPU".to_string() };
+        let rows = hud::rows(&self.settings, &self.stats, &renderer_name);
         if !streaming || minimized || !self.settings.hud_on || rows.is_empty() || ctx.embed_viewports() {
             self.hud_ready = false;
             self.hud_tries = 0;
@@ -770,7 +794,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_job(ctx);
+        self.poll_job();
 
         // Tombol X saat tersambung: jangan keluar, kembali ke jendela awal
         if self.session.is_some() && ctx.input(|i| i.viewport().close_requested()) {

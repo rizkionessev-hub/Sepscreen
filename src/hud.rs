@@ -2,23 +2,23 @@
 //! Digambar di jendela terpisah (lihat app.rs + win.rs) supaya tidak ikut tertangkap Window Capture.
 use crate::settings::Settings;
 use crate::stream::Shared;
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const HIST: usize = 60; // 60 sampel x 0,5 detik = 30 detik riwayat
-const RED: Color32 = Color32::from_rgb(255, 70, 85);
-const GOOD: Color32 = Color32::from_rgb(96, 214, 160);
-const TEXT: Color32 = Color32::from_rgb(236, 232, 225);
-const BAR: f32 = 3.0;
-const PAD: f32 = 7.0;
+const GOOD: Color32 = Color32::from_rgb(96, 230, 180);
+const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
+const LINE_COL: Color32 = Color32::from_rgb(120, 245, 214); // mint dari logo
+const PAD: f32 = 4.0;
 const LABEL_W: f32 = 44.0;
-const VAL_W: f32 = 56.0;
-const SPARK_W: f32 = 84.0;
-const ROW_TEXT: f32 = 16.0;
-const ROW_GRAPH: f32 = 26.0;
-const GAP: f32 = 2.0;
+const SCALE_W: f32 = 28.0; // angka skala (maks / 0) di kiri grafik
+const GRAPH_W: f32 = 118.0;
+const GRAPH_H: f32 = 22.0;
+const ROW_TEXT: f32 = 17.0;
+const ROW_GRAPH: f32 = 17.0 + GRAPH_H + 3.0;
+const GAP: f32 = 3.0;
 
 pub struct Stats {
     pub fps: f32,
@@ -156,44 +156,53 @@ pub fn size(ctx: &egui::Context, rows: &[Row], graph: bool) -> Vec2 {
     let mut w: f32 = 0.0;
     let mut h: f32 = 0.0;
     for r in rows {
+        let vw = ctx.fonts(|f| f.layout_no_wrap(r.value.clone(), font.clone(), Color32::WHITE).size().x);
         let rw = if graph && r.hist.is_some() {
-            LABEL_W + VAL_W + 6.0 + SPARK_W
+            (SCALE_W + GRAPH_W).max(LABEL_W + vw)
         } else {
-            let vw = ctx.fonts(|f| f.layout_no_wrap(r.value.clone(), font.clone(), Color32::WHITE).size().x);
             LABEL_W.max(if graph { 52.0 } else { 0.0 }) + vw
         };
         w = w.max(rw);
         h += row_h(r, graph) + GAP;
     }
-    Vec2::new((w + PAD * 2.0 + BAR).ceil(), (h - GAP + PAD * 2.0).ceil())
+    Vec2::new((w + PAD * 2.0 + 2.0).ceil(), (h - GAP + PAD * 2.0).ceil())
 }
 
-fn shadow_text(p: &Painter, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32) {
-    p.text(pos + Vec2::new(1.0, 1.0), align, text, font.clone(), Color32::from_black_alpha(190));
+/// Teks dengan garis tepi gelap tipis: terbaca di atas game tanpa kotak latar (transparan seperti overlay FPS Valorant).
+fn outline_text(p: &Painter, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32) {
+    let o = Color32::from_black_alpha(215);
+    for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0), (-1.0, -1.0)] {
+        p.text(pos + Vec2::new(d.0, d.1), align, text, font.clone(), o);
+    }
     p.text(pos, align, text, font, color);
 }
 
-pub fn paint(p: &Painter, area: Rect, rows: &[Row], graph: bool) {
-    p.rect_filled(area, 0.0, Color32::from_rgba_unmultiplied(15, 25, 35, 205));
-    p.rect_filled(Rect::from_min_size(area.min, Vec2::new(BAR - 1.0, area.height())), 0.0, RED);
+pub fn paint(p: &Painter, _area: Rect, rows: &[Row], graph: bool) {
+    // tidak ada kotak latar: hanya teks dan garis di atas layar yang tembus pandang
     let font = FontId::proportional(13.0);
-    let dim = Color32::from_rgb(176, 183, 194);
+    let small = FontId::proportional(10.0);
+    let dim = Color32::from_rgb(190, 214, 206);
+    let area = _area;
     let mut y = area.top() + PAD;
     for r in rows {
         let h = row_h(r, graph);
-        let x = area.left() + PAD + BAR;
-        let mid = y + if graph && r.hist.is_some() { 9.0 } else { h / 2.0 };
-        shadow_text(p, Pos2::new(x, mid), Align2::LEFT_CENTER, r.label, font.clone(), dim);
-        let vx = x + if graph && r.hist.is_some() { LABEL_W } else { LABEL_W.max(if graph { 52.0 } else { 0.0 }) };
-        shadow_text(p, Pos2::new(vx, mid), Align2::LEFT_CENTER, &r.value, font.clone(), r.color);
+        let x = area.left() + PAD;
+        let has_graph = graph && r.hist.is_some();
+        let mid = y + ROW_TEXT / 2.0;
+        outline_text(p, Pos2::new(x, mid), Align2::LEFT_CENTER, r.label, font.clone(), dim);
+        let vx = x + if has_graph { LABEL_W } else { LABEL_W.max(if graph { 52.0 } else { 0.0 }) };
+        outline_text(p, Pos2::new(vx, mid), Align2::LEFT_CENTER, &r.value, font.clone(), r.color);
 
         if let (true, Some(hist)) = (graph, &r.hist) {
-            // grafik garis seperti Valorant: terbaru di kanan
-            let gx0 = x + LABEL_W + VAL_W + 6.0;
-            let g = Rect::from_min_size(Pos2::new(gx0, y + 1.0), Vec2::new(SPARK_W, h - 4.0));
-            p.line_segment([g.left_bottom(), g.right_bottom()], Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+            // grafik garis seperti Valorant: bingkai tipis, angka skala di kiri, terbaru di kanan
+            let g = Rect::from_min_size(Pos2::new(x + SCALE_W, y + ROW_TEXT + 1.0), Vec2::new(GRAPH_W, GRAPH_H));
+            let max = hist.iter().cloned().fold(r.floor, f32::max).max(1.0);
+            // bayangan bingkai lalu bingkai putih transparan
+            p.rect_stroke(g.expand(1.0), 0.0, Stroke::new(1.0_f32, Color32::from_black_alpha(140)), StrokeKind::Outside);
+            p.rect_stroke(g, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)), StrokeKind::Inside);
+            outline_text(p, Pos2::new(g.left() - 3.0, g.top() + 4.0), Align2::RIGHT_CENTER, &format!("{max:.0}"), small.clone(), dim);
+            outline_text(p, Pos2::new(g.left() - 3.0, g.bottom() - 4.0), Align2::RIGHT_CENTER, "0", small.clone(), dim);
             if hist.len() >= 2 {
-                let max = hist.iter().cloned().fold(r.floor, f32::max).max(1.0);
                 let step = g.width() / (HIST as f32 - 1.0);
                 let n = hist.len();
                 let pts: Vec<Pos2> = hist
@@ -201,11 +210,12 @@ pub fn paint(p: &Painter, area: Rect, rows: &[Row], graph: bool) {
                     .enumerate()
                     .map(|(i, v)| {
                         let px = g.right() - (n - 1 - i) as f32 * step;
-                        let py = g.bottom() - (v / max).clamp(0.0, 1.0) * g.height();
+                        let py = g.bottom() - 1.0 - (v / max).clamp(0.0, 1.0) * (g.height() - 2.0);
                         Pos2::new(px, py)
                     })
                     .collect();
-                p.add(Shape::line(pts, Stroke::new(1.4_f32, TEXT)));
+                p.add(Shape::line(pts.clone(), Stroke::new(3.0_f32, Color32::from_black_alpha(110))));
+                p.add(Shape::line(pts, Stroke::new(1.5_f32, LINE_COL)));
             }
         }
         y += h + GAP;

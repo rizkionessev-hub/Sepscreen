@@ -5,22 +5,23 @@ Satu file `sepscreen.exe` + folder `adb`. Tidak ada instalasi lain.
 
 ## Cara pakai
 1. Di HP: Opsi Pengembang → aktifkan **Debugging USB** (untuk kabel) dan/atau **Debugging nirkabel** (untuk WiFi).
-2. Jalankan `sepscreen.exe`. Jendela kecil muncul: daftar HP di atas, tombol **USB** dan **WiFi** di bawah.
-3. Tekan salah satu tombol, langsung tersambung. Klik dua kali HP di daftar juga langsung menyambung.
+2. Jalankan `sepscreen.exe`. Jendela kecil muncul berisi daftar HP. Ikon di kiri nama menunjukkan jalurnya (ikon USB untuk kabel, ikon WiFi untuk nirkabel). HP dengan debugging nirkabel dicari dan disambungkan otomatis.
+3. Tekan tombol hijau **Connect** di baris HP, langsung tersambung. Klik dua kali barisnya juga bisa. Tinggi jendela menu menyesuaikan isi.
 4. Saat layar HP tampil, menu hilang dan hanya layar HP yang terlihat. Klik **X** (atau tekan `Esc`) untuk kembali ke menu awal; klik **X** di menu awal untuk keluar.
 5. Jendela menu ukurannya tetap (tidak bisa digedein). Saat layar HP tampil, ukuran bisa diubah dari tepi kiri/kanan/bawah, dan jendela bisa dipindah dengan menyeret layar HP. Titlebar mini (setting, minimize, X) muncul saat mouse di bagian atas jendela.
 
 ### Overlay statistik (ikon gear di titlebar)
 Seperti overlay di game: **FPS**, **Ping** (RTT ke HP, hanya WiFi; kabel USB tampil "USB"), **Delay** (waktu olah di PC dari video diterima sampai siap tampil), dan **Renderer** (nama GPU OpenGL).
 Pilih mau tampil yang mana, gaya **Teks saja** atau **Grafik** (garis 30 detik terakhir), dan pojok posisinya. Tersimpan di `sepscreen.cfg`.
+Overlay tembus pandang seperti overlay FPS di game: tanpa kotak latar, hanya teks bergaris tepi dan grafik tipis.
 Overlay digambar di jendela terpisah yang dikecualikan dari capture Windows (`WDA_EXCLUDEFROMCAPTURE`, butuh Windows 10 versi 2004 atau lebih baru), jadi **tidak ikut terbaca di OBS Window Capture**. Titlebar mini tetap bagian dari jendela, jadi kalau mouse sedang di atasnya, ia ikut tertangkap.
 
 ### WiFi pertama kali (pairing, sekali saja per PC)
-HP: Debugging nirkabel → *Pasangkan perangkat dengan kode penyambungan*. Di SepScreen buka **Opsi**, isi `IP:port pairing` dan kode 6 digit, tekan **Pair**. Setelah itu cukup tombol **WiFi**.
+HP: Debugging nirkabel → *Pasangkan perangkat dengan kode penyambungan*. Di SepScreen buka **PAIRING WIFI** (link kecil di bawah menu), isi `IP:port pairing` dan kode 6 digit, tekan **Pair**. Setelah itu HP muncul sendiri di daftar.
 
 ### Opsi (tersimpan otomatis di `sepscreen.cfg`)
 - **Resolusi**: 480p sampai 1920p, atau *Asli HP*. **FPS**: 15 sampai 60. **Bitrate**: 1 sampai 20 Mbps. Ketiganya dipilih terpisah.
-- **Renderer** (dropdown paling kanan): **GPU** mengubah warna video di kartu grafis lewat shader OpenGL (lebih ringan di CPU), **CPU** jalur lama. Kalau driver tidak mendukung, otomatis CPU. Berlaku saat sambung ulang. Decode H.264 sendiri masih di CPU (OpenH264).
+- **Renderer** (dropdown paling kanan): **GPU** mengubah warna video di kartu grafis lewat shader OpenGL (lebih ringan di CPU), **CPU** jalur lama. Kalau driver tidak mendukung, otomatis CPU. Berlaku saat sambung ulang. Di PC dengan grafis Intel bawaan + kartu NVIDIA/AMD, SepScreen menyetel dirinya ke GPU *Performa tinggi* (Pengaturan Windows > Tampilan > Grafis, kunci HKCU, tanpa admin) dan restart sendiri sekali pada peluncuran pertama, supaya Renderer terbaca kartu NVIDIA/AMD, bukan Intel. Decode H.264 sendiri masih di CPU (OpenH264).
 - **Suara HP**: audio HP diputar di speaker PC (butuh Android 11 ke atas). Matikan kalau WiFi lemah.
 - Rotasi: saat HP diputar ke landscape/portrait, jendela otomatis menyesuaikan (tinggi tetap, lebar mengikuti), jadi tidak mengecil.
 

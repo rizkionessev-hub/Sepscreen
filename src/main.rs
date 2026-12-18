@@ -13,14 +13,21 @@ mod win {
     pub fn setup_hud(_hud_title: &str, _main_title: &str) -> bool {
         true
     }
+    pub fn ensure_high_perf_gpu() {}
 }
 
 fn main() -> eframe::Result {
-    let menu = app::menu_size(false);
+    // paksa Windows memakai GPU performa tinggi (NVIDIA/AMD), bukan grafis bawaan Intel
+    win::ensure_high_perf_gpu();
+    let menu = app::menu_size();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(app::MAIN_TITLE)
             .with_inner_size(menu)
+            // wajib: eframe hanya meminta framebuffer beralpha kalau jendela utama transparan.
+            // Tanpa ini jendela overlay statistik tidak bisa tembus pandang (jadi kotak hitam).
+            // Jendela utama tetap menggambar penuh sendiri, jadi tampilannya tidak berubah.
+            .with_transparent(true)
             .with_decorations(false) // titlebar digambar sendiri (kecil, ada ikon setting)
             .with_resizable(false) // menu ukurannya fix; jadi bisa diubah hanya saat layar HP tampil
             .with_icon(eframe::egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 })

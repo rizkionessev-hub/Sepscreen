@@ -56,3 +56,45 @@ pub fn setup_hud(hud_title: &str, main_title: &str) -> bool {
         SetWindowDisplayAffinity(hud, WDA_EXCLUDEFROMCAPTURE) != 0
     }
 }
+
+// Petunjuk driver: pakai GPU diskrit (laptop Optimus / AMD hybrid). Diekspor dari exe lewat build.rs.
+#[no_mangle]
+#[used]
+#[allow(non_upper_case_globals)]
+pub static NvOptimusEnablement: u32 = 1;
+#[no_mangle]
+#[used]
+#[allow(non_upper_case_globals)]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+fn reg(args: &[&str]) -> Option<(bool, String)> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("reg")
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    Some((out.status.success(), String::from_utf8_lossy(&out.stdout).to_string()))
+}
+
+/// Windows memilih GPU per aplikasi (Pengaturan > Tampilan > Grafis). Untuk PC dengan grafis Intel bawaan
+/// + kartu NVIDIA/AMD, OpenGL biasanya jatuh ke Intel. Fungsi ini menyetel SepScreen ke "Performa tinggi"
+/// (kunci HKCU, tidak butuh admin). Pilihan baru berlaku untuk proses baru, jadi kalau baru saja diubah,
+/// SepScreen menjalankan dirinya sekali lagi lalu keluar (sebelum jendela muncul).
+pub fn ensure_high_perf_gpu() {
+    if std::env::var_os("SEPSCREEN_GPU_RELAUNCH").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe_s = exe.to_string_lossy().to_string();
+    let key = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
+    if let Some((true, out)) = reg(&["query", key, "/v", &exe_s]) {
+        if out.contains("GpuPreference=2") {
+            return;
+        }
+    }
+    let ok = matches!(reg(&["add", key, "/v", &exe_s, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]), Some((true, _)));
+    if ok && std::process::Command::new(&exe).env("SEPSCREEN_GPU_RELAUNCH", "1").spawn().is_ok() {
+        std::process::exit(0);
+    }
+}
