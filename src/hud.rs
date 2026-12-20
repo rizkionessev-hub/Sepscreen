@@ -50,11 +50,11 @@ impl Stats {
         }
     }
 
-    /// Ambil sampel baru tiap 0,5 detik.
-    pub fn update(&mut self, sh: &Shared) {
+    /// Ambil sampel baru tiap 0,5 detik. Mengembalikan lama sampel (detik) kalau sampel baru diambil.
+    pub fn update(&mut self, sh: &Shared) -> Option<f32> {
         let el = self.last_t.elapsed();
         if el < Duration::from_millis(500) {
-            return;
+            return None;
         }
         let n = sh.frames.load(Ordering::Relaxed);
         self.fps = n.saturating_sub(self.last_frames) as f32 / el.as_secs_f32();
@@ -70,6 +70,7 @@ impl Stats {
             push(&mut self.ping_hist, p);
         }
         push(&mut self.delay_hist, self.delay_ms);
+        Some(el.as_secs_f32())
     }
 }
 
@@ -115,7 +116,8 @@ pub fn clean_gpu(raw: &str) -> String {
     }
 }
 
-pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
+/// `opt`: (teks, perlu perhatian) dari Auto Optimize; None = fitur mati.
+pub fn rows(st: &Settings, s: &Stats, gpu: &str, opt: Option<(String, bool)>) -> Vec<Row> {
     let mut v = Vec::new();
     if st.hud_fps {
         v.push(Row {
@@ -144,6 +146,10 @@ pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
     }
     if st.hud_render {
         v.push(Row { label: "Render", value: gpu.to_string(), color: TEAL, hist: None, floor: 0.0 });
+    }
+    if let Some((text, warn)) = opt {
+        let color = if warn { Color32::from_rgb(250, 204, 21) } else { TEAL };
+        v.push(Row { label: "Optimize", value: text, color, hist: None, floor: 0.0 });
     }
     v
 }

@@ -11,7 +11,7 @@ Satu file `sepscreen.exe` + folder `adb`. Tidak ada instalasi lain.
 5. Jendela menu ukurannya tetap (tidak bisa digedein). Saat layar HP tampil, ukuran bisa diubah dari tepi kiri/kanan/bawah, dan jendela bisa dipindah dengan menyeret layar HP. Titlebar mini (setting, minimize, X) muncul saat mouse di bagian atas jendela.
 
 ### Overlay statistik (ikon gear di titlebar)
-Seperti overlay di game: **FPS**, **Ping** (RTT ke HP, hanya WiFi; kabel USB tampil "USB"), **Delay** (waktu olah di PC dari video diterima sampai siap tampil), dan **Renderer** (API dan nama GPU/CPU yang dipakai).
+Seperti overlay di game: **FPS**, **Ping** (RTT ke HP, hanya WiFi; kabel USB tampil "USB"), **Delay** (waktu olah di PC dari video diterima sampai siap tampil), dan **Renderer** (nama GPU OpenGL).
 Pilih mau tampil yang mana, gaya **Teks saja** atau **Grafik** (garis 30 detik terakhir), dan pojok posisinya. Tersimpan di `sepscreen.cfg`.
 Overlay tembus pandang seperti overlay FPS di game: tanpa kotak latar, hanya teks bergaris tepi dan grafik tipis. Digambar di CPU ke bitmap alpha lalu ditampilkan sebagai jendela layered Windows (UpdateLayeredWindow), jadi tidak bergantung pada driver/GPU.
 Overlay digambar di jendela terpisah yang dikecualikan dari capture Windows (`WDA_EXCLUDEFROMCAPTURE`, butuh Windows 10 versi 2004 atau lebih baru), jadi **tidak ikut terbaca di OBS Window Capture**. Titlebar mini tetap bagian dari jendela, jadi kalau mouse sedang di atasnya, ia ikut tertangkap.
@@ -21,11 +21,7 @@ HP: Debugging nirkabel → *Pasangkan perangkat dengan kode penyambungan*. Di Se
 
 ### Opsi (tersimpan otomatis di `sepscreen.cfg`)
 - **Resolusi**: 480p sampai 1920p, atau *Asli HP*. **FPS**: 15 sampai 60. **Bitrate**: 1 sampai 20 Mbps. Ketiganya dipilih terpisah.
-- **Renderer** (dropdown di baris kedua): **Direct3D 11**, **OpenGL**, atau **Software**. Label menyebut API dan nama perangkat PC kamu, misalnya `Direct3D 11 (NVIDIA GeForce GTX 750 Ti)`, `OpenGL (...)`, `Software (Intel Core i5-6400)`. Berlaku saat sambung ulang. Kalau yang dipilih tidak tersedia, otomatis jatuh ke OpenGL lalu Software.
-  - **Direct3D 11** (Windows): konversi warna, anti-aliasing, dan Frame Generation dikerjakan GPU lewat shader HLSL. Hasilnya digambar sebesar area tampil lalu diserahkan ke egui, jadi titlebar mini dan overlay tetap tampil normal.
-  - **OpenGL**: sama, tapi lewat shader GLSL. Pilihan ini cocok kalau Direct3D 11 bermasalah di driver kamu, dan sebaliknya.
-  - **Software**: semuanya di prosesor, tanpa shader. Frame Generation tetap tersedia, dihitung di CPU (lebih berat).
-  Di PC dengan grafis Intel bawaan + kartu NVIDIA/AMD, SepScreen menyetel dirinya ke GPU *Performa tinggi* (Pengaturan Windows > Tampilan > Grafis, kunci HKCU, tanpa admin) dan restart sendiri sekali pada peluncuran pertama. Decode H.264 sendiri masih di CPU (OpenH264).
+- **Renderer** (dropdown paling kanan): **GPU** mengubah warna video di kartu grafis lewat shader OpenGL (lebih ringan di CPU), **CPU** jalur lama. Kalau driver tidak mendukung, otomatis CPU. Berlaku saat sambung ulang. Di PC dengan grafis Intel bawaan + kartu NVIDIA/AMD, SepScreen menyetel dirinya ke GPU *Performa tinggi* (Pengaturan Windows > Tampilan > Grafis, kunci HKCU, tanpa admin) dan restart sendiri sekali pada peluncuran pertama, supaya Renderer terbaca kartu NVIDIA/AMD, bukan Intel. Decode H.264 sendiri masih di CPU (OpenH264).
 - **Suara HP**: audio HP diputar di speaker PC (butuh Android 11 ke atas). Matikan kalau WiFi lemah.
 - Rotasi: saat HP diputar ke landscape/portrait, jendela otomatis menyesuaikan (tinggi tetap, lebar mengikuti), jadi tidak mengecil.
 
@@ -65,15 +61,12 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   Bukan AI neural dan tidak butuh RTX. Menambah delay sekitar (n-1)/n interval frame. Tidak bisa memulihkan frame yang tidak
   pernah sampai (patah karena jaringan). Artefak bisa muncul di tepi objek yang bergerak cepat. Jeda antar frame > 0,12 detik
   (layar diam lalu berubah) tidak diinterpolasi.
-- Label renderer menyebut API-nya: `OpenGL (nama GPU)` dan `Software (nama CPU)`.
-
-- v0.6: **pilihan renderer bertambah: Direct3D 11 / OpenGL / Software**, dan **Frame Generation kini tersedia di ketiganya**.
-  - Direct3D 11 (`src/d3d11.rs`, shader di `src/shaders/*.hlsl`): crate `windows`, shader dikompilasi saat jalan lewat
-    `d3dcompiler_47.dll` bawaan Windows 10 (tidak ada DLL tambahan yang perlu dibawa). Algoritma Frame Generation sama
-    dengan versi OpenGL (luma 4x, block-matching 8x8, geser dua frame sepanjang gerak lalu campur).
-  - Software (`src/fg_cpu.rs`): Frame Generation di CPU, multi-thread. Pencarian gerak kasar tiap 2 piksel (+-12) lalu
-    dirapikan setengah piksel. Video di atas ~1 juta piksel diproses pada ukuran lebih kecil supaya CPU tidak kewalahan.
-  - Kalau Direct3D 11 gagal (driver/shader) saat sambung atau saat berjalan, SepScreen pindah sendiri ke OpenGL.
-  - Frame Generation tetap interpolasi gerak klasik, bukan jaringan neural (RIFE/DLSS). Ia memperhalus gerakan, tapi tidak
-    bisa membuat frame yang tidak pernah sampai dari HP (patah karena jaringan) dan bisa menimbulkan artefak di tepi objek
-    yang bergerak cepat.
+- Label renderer menyebut API-nya: `OpenGL (nama GPU)` dan `Software (nama CPU)`. Direct3D 11 tidak tersedia: kerangka UI (egui/eframe)
+  hanya punya backend OpenGL dan wgpu (Direct3D 12 / Vulkan / OpenGL).
+- v0.6: **Auto Optimize** dan **pilihan API grafis**.
+  - Auto Optimize memantau frame yang tidak terkejar renderer (frame tertimpa di kotak surat) dan kenaikan delay. Kalau renderer
+    kewalahan, Frame Generation lalu Anti-aliasing diturunkan bertahap, dan dinaikkan lagi setelah tenang (dengan backoff supaya
+    tidak bolak-balik). Pengendali umpan-balik, bukan jaringan neural. Status tampil di overlay (baris Optimize). Uji: lihat `tools/`.
+  - API grafis di menu: OpenGL, Direct3D 12 (Windows), Vulkan, Software (CPU). Direct3D 11 dan OpenGL ES tampil nonaktif karena
+    kerangka UI (egui/eframe) tidak punya backend itu. Pindah antara OpenGL / Direct3D 12 / Vulkan perlu restart (ada tombol);
+    kalau backend gagal dimulai, SepScreen kembali ke OpenGL dan memberi tahu. Frame Generation hanya di OpenGL.

@@ -1,6 +1,4 @@
 use crate::adb::{self, Device};
-use crate::d3d11::{self, D3d11};
-use crate::fg_cpu::{CpuFg, Img};
 use crate::hud::{self, Stats};
 use crate::settings::{self, Settings};
 use crate::stream::Session;
@@ -24,11 +22,36 @@ const LINE: Color32 = Color32::from_rgb(34, 70, 62);
 const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
 const MUTED: Color32 = Color32::from_rgb(118, 150, 141);
 const ERR: Color32 = Color32::from_rgb(255, 99, 99);
+static STARTUP_NOTICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Pesan untuk menu saat start (mis. backend grafis gagal dan kembali ke OpenGL).
+pub fn set_startup_notice(msg: String) {
+    let _ = STARTUP_NOTICE.set(msg);
+}
+
+/// Jalankan ulang SepScreen (dipakai saat pindah backend grafis: backend hanya bisa dipilih saat start).
+fn relaunch() -> ! {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).spawn();
+    }
+    std::process::exit(0)
+}
+
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
 pub const VERSION_TAG: &str = "v0.6";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
+
+/// Potong teks panjang dengan "…" supaya combo tidak melebar melewati kolomnya.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{t}…")
+    }
+}
 
 /// Opsi tekstur jalur CPU: anti-aliasing aktif -> mipmap trilinear (halus saat video diperkecil).
 fn tex_opts(aa: u32) -> egui::TextureOptions {
@@ -36,17 +59,6 @@ fn tex_opts(aa: u32) -> egui::TextureOptions {
         egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }
     } else {
         egui::TextureOptions::LINEAR
-    }
-}
-
-/// Renderer yang benar-benar dipakai (sama dengan keputusan di `App::start`):
-/// 0 = OpenGL, 1 = Software, 2 = Direct3D 11. Yang diminta tapi tidak tersedia jatuh ke OpenGL, lalu Software.
-fn effective_renderer(want: u8, d3d_ok: bool, gl_ok: bool) -> u8 {
-    match want {
-        2 if d3d_ok => 2,
-        1 => 1,
-        _ if gl_ok => 0,
-        _ => 1,
     }
 }
 
@@ -306,6 +318,8 @@ pub struct App {
     resized: bool,
     menu_h: f32,
     active_renderer: u8,
+    opt: crate::optimizer::Optimizer,
+    opt_last: (u64, u64),
     stats: Stats,
     gpu: String,
     cpu: String,
@@ -320,13 +334,10 @@ pub struct App {
     hud_placed: Option<(i32, i32)>,
     yuv: Option<Arc<Mutex<YuvRenderer>>>,
     gpu_frame: bool,
-    /// renderer Direct3D 11 yang aktif (hanya selama tersambung dan renderer = 2)
-    d3d: Option<D3d11>,
-    /// hasil pemeriksaan di thread terpisah saat startup: None = belum selesai, Some(None) = tidak tersedia,
-    /// Some(Some((nama GPU, frame generation bisa)))
-    d3d_probe: Arc<Mutex<Option<Option<(String, bool)>>>>,
-    /// frame generation di CPU (renderer Software)
-    cpu_fg: CpuFg,
+    /// serah-terima frame ke backend wgpu (None kalau berjalan di OpenGL)
+    wslot: Option<crate::wvideo::Slot>,
+    /// backend yang sedang berjalan: settings::API_GL / API_D3D12 / API_VULKAN
+    running_api: u8,
 }
 
 impl App {
@@ -336,25 +347,24 @@ impl App {
         // renderer GPU (shader); kalau driver tidak mendukung, otomatis jatuh ke CPU
         let yuv = cc.gl.as_ref().and_then(|gl| YuvRenderer::new(gl).ok()).map(|r| Arc::new(Mutex::new(r)));
 
-        let gpu = cc
-            .gl
-            .as_ref()
-            .map(|gl| {
-                use eframe::glow::HasContext;
-                hud::clean_gpu(&unsafe { gl.get_parameter_string(eframe::glow::RENDERER) })
-            })
-            .unwrap_or_else(|| "OpenGL".into());
-
-        // Direct3D 11: cek ketersediaan di thread sendiri supaya startup tidak tertahan kompilasi shader
-        let d3d_probe = Arc::new(Mutex::new(None));
-        {
-            let (pr, ctx) = (d3d_probe.clone(), cc.egui_ctx.clone());
-            std::thread::spawn(move || {
-                let r = d3d11::probe();
-                *pr.lock().unwrap() = Some(r);
-                ctx.request_repaint();
-            });
+        // backend wgpu (Direct3D 12 / Vulkan): jalur video WGSL didaftarkan ke egui-wgpu
+        let (mut wslot, mut running_api, mut wgpu_name) = (None, settings::API_GL, None);
+        if let Some(rs) = &cc.wgpu_render_state {
+            rs.renderer.write().callback_resources.insert(crate::wvideo::Resources::new(&rs.device, rs.target_format));
+            wslot = Some(Arc::new(Mutex::new(None)));
+            let info = rs.adapter.get_info();
+            running_api = if info.backend == eframe::wgpu::Backend::Vulkan { settings::API_VULKAN } else { settings::API_D3D12 };
+            wgpu_name = Some(hud::clean_gpu(&info.name));
         }
+        let gpu = wgpu_name.unwrap_or_else(|| {
+            cc.gl
+                .as_ref()
+                .map(|gl| {
+                    use eframe::glow::HasContext;
+                    hud::clean_gpu(&unsafe { gl.get_parameter_string(eframe::glow::RENDERER) })
+                })
+                .unwrap_or_else(|| "OpenGL".into())
+        });
 
         let devices = Arc::new(Mutex::new(Vec::new()));
         let paused = Arc::new(AtomicBool::new(false));
@@ -386,7 +396,7 @@ impl App {
             selected: None,
             session: None,
             tex: None,
-            status: String::new(),
+            status: STARTUP_NOTICE.get().cloned().unwrap_or_default(),
             job: None,
             settings: Settings::load(),
             last_dims: None,
@@ -397,6 +407,8 @@ impl App {
             resized: false,
             menu_h: 0.0,
             active_renderer: 0,
+            opt: crate::optimizer::Optimizer::new(crate::optimizer::Knobs { aa: 0, fg: 0 }),
+            opt_last: (0, 0),
             stats: Stats::new(""),
             gpu,
             cpu: crate::sysinfo::cpu_name(),
@@ -411,9 +423,8 @@ impl App {
             hud_placed: None,
             yuv,
             gpu_frame: false,
-            d3d: None,
-            d3d_probe,
-            cpu_fg: CpuFg::new(),
+            wslot,
+            running_api,
         }
     }
 
@@ -422,21 +433,13 @@ impl App {
         self.stats = Stats::new(&serial);
         self.paused.store(true, Ordering::Relaxed);
         let mut st = self.settings.clone();
-        self.d3d = None;
-        if st.renderer == 2 {
-            match D3d11::new() {
-                Ok(d) => self.d3d = Some(d),
-                Err(e) => {
-                    self.status = format!("Direct3D 11 gagal ({e}); memakai OpenGL");
-                    st.renderer = 0;
-                }
-            }
-        }
-        if st.renderer == 0 && self.yuv.is_none() {
-            st.renderer = 1;
-        }
+        // jalur GPU = OpenGL (shader GLSL) atau wgpu (WGSL); Software = konversi warna di CPU
+        let gpu_path = self.yuv.is_some() || self.wslot.is_some();
+        st.renderer = if st.renderer == settings::API_SOFT || !gpu_path { 1 } else { 0 };
         self.active_renderer = st.renderer;
-        self.cpu_fg.reset();
+        let fg_ok = st.renderer == 0 && self.yuv.as_ref().is_some_and(|y| y.lock().unwrap().fg_ok);
+        self.opt = crate::optimizer::Optimizer::new(crate::optimizer::Knobs { aa: st.aa, fg: if fg_ok { st.fg } else { 0 } });
+        self.opt_last = (0, 0);
         self.session = Some(Session::start(serial, st, ctx.clone()));
     }
 
@@ -446,8 +449,6 @@ impl App {
         }
         self.paused.store(false, Ordering::Relaxed);
         self.tex = None;
-        self.d3d = None;
-        self.cpu_fg.reset();
         self.gpu_frame = false;
         self.resized = false;
         self.last_dims = None;
@@ -456,18 +457,6 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(100.0, 100.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.menu_size()));
-    }
-
-    /// Direct3D 11 gagal saat berjalan: lanjut dengan OpenGL kalau ada (frame YUV sama), kalau tidak kembali ke menu.
-    fn d3d_failed(&mut self, ctx: &egui::Context, e: String) {
-        self.d3d = None;
-        if self.yuv.is_some() {
-            self.active_renderer = 0;
-            self.status = format!("Direct3D 11 gagal ({e}); beralih ke OpenGL");
-        } else {
-            self.status = format!("Direct3D 11 gagal: {e}");
-            self.stop(ctx);
-        }
     }
 
     fn menu_size(&self) -> Vec2 {
@@ -607,46 +596,42 @@ impl App {
                         }
                     });
             });
-            // baris 2: renderer (nama CPU/GPU sesuai PC) | anti-aliasing
-            let probe = self.d3d_probe.lock().unwrap().clone();
-            let d3d_ok = matches!(probe, Some(Some(_)));
-            let d3d_label = match &probe {
-                Some(Some((name, _))) => format!("Direct3D 11 ({})", hud::clean_gpu(name)),
-                Some(None) => "Direct3D 11 (tidak tersedia)".to_string(),
-                None => "Direct3D 11 (memeriksa...)".to_string(),
-            };
-            let gl_label = format!("OpenGL ({})", self.gpu);
-            let sw_label = format!("Software ({})", self.cpu);
-            let gl_ok = self.yuv.is_some();
-            let eff = effective_renderer(self.settings.renderer, d3d_ok, gl_ok);
+            // baris 2: API grafis (seperti pengaturan game) | anti-aliasing
+            let gpu_n = self.gpu.clone();
+            let apis: [(u8, String, bool); 4] = [
+                (settings::API_GL, format!("OpenGL ({gpu_n})"), true),
+                (settings::API_D3D12, format!("Direct3D 12 ({gpu_n})"), cfg!(windows)),
+                (settings::API_VULKAN, format!("Vulkan ({gpu_n})"), cfg!(any(windows, target_os = "linux"))),
+                (settings::API_SOFT, format!("Software ({})", self.cpu), true),
+            ];
             let aa_w = 92.0_f32;
             let r_w = (aw - gap - aa_w).floor();
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                let shown = match eff {
-                    2 => d3d_label.clone(),
-                    0 => gl_label.clone(),
-                    _ => sw_label.clone(),
-                };
+                let shown = apis.iter().find(|a| a.0 == self.settings.renderer).map(|a| a.1.clone()).unwrap_or_default();
                 egui::ComboBox::from_id_salt("renderer")
                     .width(r_w)
                     .wrap_mode(egui::TextWrapMode::Truncate)
-                    .selected_text(shown)
+                    .selected_text(clip(&shown, 34))
                     .show_ui(ui, |ui| {
-                        ui.add_enabled_ui(d3d_ok, |ui| {
-                            ui.selectable_value(&mut self.settings.renderer, 2, d3d_label.clone());
-                        });
-                        ui.add_enabled_ui(gl_ok, |ui| {
-                            ui.selectable_value(&mut self.settings.renderer, 0, gl_label.clone());
-                        });
-                        ui.selectable_value(&mut self.settings.renderer, 1, sw_label.clone());
-                        if !gl_ok {
-                            ui.label(RichText::new("OpenGL tidak didukung driver").small().color(MUTED));
+                        for (id, label, ok) in &apis {
+                            let r = ui.add_enabled(*ok, egui::SelectableLabel::new(self.settings.renderer == *id, label.as_str()));
+                            if r.clicked() {
+                                self.settings.renderer = *id;
+                            }
+                            if !*ok {
+                                r.on_disabled_hover_text("Hanya tersedia di Windows.");
+                            }
+                        }
+                        ui.separator();
+                        for label in ["Direct3D 11 (tidak didukung)", "OpenGL ES (tidak didukung)"] {
+                            ui.add_enabled(false, egui::SelectableLabel::new(false, label))
+                                .on_disabled_hover_text("Kerangka UI (egui) tidak punya backend ini. Yang tersedia: OpenGL, Direct3D 12, Vulkan, dan Software.");
                         }
                     })
                     .response
-                    .on_hover_text("Direct3D 11 dan OpenGL = gambar, warna, dan Frame Generation diproses kartu grafis (lebih ringan di CPU). Software = diproses prosesor. Berlaku saat sambung ulang.");
+                    .on_hover_text("API grafis untuk menggambar. Pindah antara OpenGL / Direct3D 12 / Vulkan perlu restart (ada tombol Restart). Software = konversi warna oleh prosesor.");
                 egui::ComboBox::from_id_salt("aa")
                     .width(aa_w)
                     .selected_text(format!("AA {}", settings::aa_label(self.settings.aa)))
@@ -658,18 +643,27 @@ impl App {
                     .response
                     .on_hover_text("Anti-aliasing. GPU: supersampling 2x/4x/8x/16x sampel per piksel. CPU: mipmap (aktif jika tidak Mati). Terasa saat video diperkecil.");
             });
-            // baris 3: frame generation (interpolasi frame berbasis gerak; GPU untuk OpenGL/Direct3D 11, CPU untuk Software)
+            // pindah backend (OpenGL <-> Direct3D 12 <-> Vulkan) hanya bisa saat start
+            let want = self.settings.renderer;
+            if want != settings::API_SOFT && want != self.running_api {
+                let name = apis.iter().find(|a| a.0 == want).map(|a| a.1.clone()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Perlu restart untuk memakai API ini.").small().color(MUTED));
+                    if ui.small_button("Restart").clicked() {
+                        self.settings.save();
+                        let _ = name;
+                        relaunch();
+                    }
+                });
+            }
+            // baris 3: frame generation (interpolasi frame berbasis gerak di GPU)
             ui.add_space(2.0);
-            let fg_ok = match eff {
-                2 => matches!(probe, Some(Some((_, true)))),
-                0 => self.yuv.as_ref().is_some_and(|y| y.lock().unwrap().fg_ok),
-                _ => true,
-            };
+            let fg_ok = self.yuv.as_ref().is_some_and(|y| y.lock().unwrap().fg_ok) && self.settings.renderer == 0;
             ui.add_enabled_ui(fg_ok, |ui| {
                 let txt = if fg_ok {
                     format!("Frame Generation: {}", settings::fg_label(self.settings.fg))
                 } else {
-                    "Frame Generation: tidak didukung driver".to_string()
+                    "Frame Generation: hanya di OpenGL".to_string()
                 };
                 egui::ComboBox::from_id_salt("fg")
                     .width(aw)
@@ -682,10 +676,13 @@ impl App {
                     })
                     .response
                     .on_hover_text(
-                        "Menyisipkan frame buatan di antara frame HP (interpolasi gerak, bukan AI neural) supaya gerakan terlihat lebih halus.\nOpenGL / Direct3D 11: dihitung di GPU. Software: dihitung di CPU (lebih berat, video besar diproses lebih kecil).\nMenambah delay sekitar setengah interval frame. Tidak bisa membuat frame yang tidak pernah sampai (patah karena jaringan).",
+                        "Menyisipkan frame buatan di antara frame HP (interpolasi gerak di GPU, bukan AI neural) supaya gerakan terlihat lebih halus.\nMenambah delay sekitar setengah interval frame. Tidak bisa membuat frame yang tidak pernah sampai (patah karena jaringan).",
                     );
             });
             ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
+            ui.checkbox(&mut self.settings.auto_opt, "Auto Optimize (jaga FPS tetap stabil)").on_hover_text(
+                "Memantau frame yang tidak terkejar renderer. Kalau renderer kewalahan, Frame Generation lalu Anti-aliasing diturunkan bertahap,\ndan dinaikkan lagi saat beban hilang. Pengendali adaptif (bukan jaringan neural). Status tampil di overlay (baris Optimize).",
+            );
             if self.settings != before {
                 self.settings.save();
             }
@@ -813,14 +810,26 @@ impl App {
     /// dan dikecualikan dari capture lewat Windows API, FPS/ping tidak terbaca di OBS.
     /// Overlay statistik: digambar di CPU ke bitmap alpha, ditampilkan sebagai jendela layered Windows di atas
     /// jendela utama. Per-piksel tembus pandang, klik tembus, tidak ikut tertangkap OBS.
+    /// Tuas AA/FG yang dipakai sekarang: pengaturan pengguna, atau hasil Auto Optimize kalau aktif.
+    fn knobs(&self) -> crate::optimizer::Knobs {
+        if self.settings.auto_opt {
+            self.opt.knobs()
+        } else {
+            crate::optimizer::Knobs { aa: self.settings.aa, fg: if self.active_renderer == 0 { self.settings.fg } else { 0 } }
+        }
+    }
+
     fn hud_window(&mut self, ctx: &egui::Context, streaming: bool) {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
-        let renderer_name = match self.active_renderer {
-            0 => format!("OpenGL {}", self.gpu),
-            2 => format!("D3D11 {}", self.d3d.as_ref().map(|d| hud::clean_gpu(d.adapter())).unwrap_or_default()),
-            _ => format!("Software {}", self.cpu),
+        let renderer_name = if self.active_renderer != 0 {
+            self.cpu.clone()
+        } else if self.wslot.is_some() {
+            format!("{} ({})", self.gpu, if self.running_api == settings::API_VULKAN { "Vulkan" } else { "Direct3D 12" })
+        } else {
+            self.gpu.clone()
         };
-        let rows = hud::rows(&self.settings, &self.stats, &renderer_name);
+        let opt_row = self.settings.auto_opt.then(|| (self.opt.label(), self.opt.status != crate::optimizer::Status::Normal));
+        let rows = hud::rows(&self.settings, &self.stats, &renderer_name, opt_row);
         if !streaming || minimized || !self.settings.hud_on || rows.is_empty() {
             self.hud_overlay = None; // jendela dihancurkan
             self.hud_img = None;
@@ -861,41 +870,24 @@ impl App {
     }
 
     fn viewer(&mut self, ctx: &egui::Context) {
-        let mut d3d_err: Option<String> = None;
         if let Some(sess) = &self.session {
             if let Some(f) = sess.shared.frame.lock().unwrap().take() {
-                let fg_set = self.settings.fg;
                 match f.yuv {
                     Some(y) => {
                         // renderer GPU: bidang YUV diunggah apa adanya, shader yang mengubah ke RGB
-                        let p = Pending { w: f.w, h: f.h, y: y.y, u: y.u, v: y.v };
-                        if self.active_renderer == 2 {
-                            if let Some(d) = self.d3d.as_mut() {
-                                if let Err(e) = d.push(&p, fg_set) {
-                                    d3d_err = Some(e);
-                                }
-                            }
-                            if d3d_err.is_some() {
-                                // lanjut dengan frame yang sama di OpenGL (kalau ada), supaya layar tidak kosong
-                                if let Some(r) = &self.yuv {
-                                    r.lock().unwrap().pending = Some(p);
-                                }
-                            }
-                        } else if let Some(r) = &self.yuv {
-                            r.lock().unwrap().pending = Some(p);
+                        if let Some(r) = &self.yuv {
+                            r.lock().unwrap().pending = Some(Pending { w: f.w, h: f.h, y: y.y, u: y.u, v: y.v });
+                        } else if let Some(w) = &self.wslot {
+                            *w.lock().unwrap() = Some(Pending { w: f.w, h: f.h, y: y.y, u: y.u, v: y.v });
                         }
                         self.gpu_frame = true;
                     }
                     None => {
-                        if self.active_renderer == 1 && fg_set > 1 {
-                            // Software + frame generation: frame disimpan, yang tampil dijadwalkan di bawah
-                            self.cpu_fg.push(Img { w: f.w, h: f.h, rgba: f.rgba });
-                        } else {
-                            let img = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba);
-                            match &mut self.tex {
-                                Some(t) => t.set(img, tex_opts(self.settings.aa)),
-                                None => self.tex = Some(ctx.load_texture("layar", img, tex_opts(self.settings.aa))),
-                            }
+                        let img = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba);
+                        let opts = tex_opts(self.knobs().aa);
+                        match &mut self.tex {
+                            Some(t) => t.set(img, opts),
+                            None => self.tex = Some(ctx.load_texture("layar", img, opts)),
                         }
                         self.gpu_frame = false;
                     }
@@ -925,29 +917,11 @@ impl App {
                 }
             }
         }
-        if let Some(e) = d3d_err.take() {
-            self.d3d_failed(ctx, e);
-            if self.session.is_none() {
-                return;
-            }
-        }
-        // Software + frame generation: ambil frame (asli atau sisipan) yang sedang giliran tampil
-        let soft_fg = self.active_renderer == 1 && self.settings.fg > 1;
-        if soft_fg {
-            if let Some(img) = self.cpu_fg.next(self.settings.fg) {
-                let ci = egui::ColorImage::from_rgba_premultiplied([img.w, img.h], &img.rgba);
-                match &mut self.tex {
-                    Some(t) => t.set(ci, tex_opts(self.settings.aa)),
-                    None => self.tex = Some(ctx.load_texture("layar", ci, tex_opts(self.settings.aa))),
-                }
-            }
-            ctx.request_repaint();
-        }
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut act = Tb::None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.max_rect();
-            let ts = if self.gpu_frame || soft_fg {
+            let ts = if self.gpu_frame {
                 self.last_dims.map(|(w, h)| Vec2::new(w as f32, h as f32))
             } else {
                 self.tex.as_ref().map(|t| t.size_vec2())
@@ -955,40 +929,10 @@ impl App {
             if let Some(ts) = ts {
                 let k = (avail.width() / ts.x).min(avail.height() / ts.y);
                 let rect = egui::Rect::from_center_size(avail.center(), ts * k);
-                if self.gpu_frame && self.active_renderer == 2 {
-                    // Direct3D 11: GPU menggambar sebesar area tampil, hasilnya jadi tekstur egui 1:1
-                    let ppp = ctx.pixels_per_point();
-                    let wp = (rect.width() * ppp).round().max(1.0) as u32;
-                    let hp = (rect.height() * ppp).round().max(1.0) as u32;
-                    let (aa, fg) = (self.settings.aa, self.settings.fg);
-                    if fg > 1 {
-                        ctx.request_repaint();
-                    }
-                    if let Some(d) = self.d3d.as_mut() {
-                        match d.render(wp, hp, aa, fg) {
-                            Ok(Some(rgba)) => {
-                                let ci = egui::ColorImage::from_rgba_premultiplied([wp as usize, hp as usize], &rgba);
-                                match &mut self.tex {
-                                    Some(t) => t.set(ci, egui::TextureOptions::NEAREST),
-                                    None => self.tex = Some(ctx.load_texture("layar", ci, egui::TextureOptions::NEAREST)),
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => d3d_err = Some(e),
-                        }
-                    }
-                    if let Some(t) = &self.tex {
-                        ui.painter().image(
-                            t.id(),
-                            rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                } else if self.gpu_frame {
+                if self.gpu_frame {
                     if let Some(r) = self.yuv.clone() {
-                        let aa = self.settings.aa as i32;
-                        let fg = if self.active_renderer == 0 { self.settings.fg } else { 0 };
+                        let kn = self.knobs();
+                        let (aa, fg) = (kn.aa as i32, kn.fg);
                         if fg > 1 {
                             // frame sisipan dijadwalkan per interval/n: repaint terus selama frame generation aktif
                             ctx.request_repaint();
@@ -998,6 +942,12 @@ impl App {
                             r.lock().unwrap().paint(painter.gl(), v.width_px, v.height_px, aa, fg);
                         });
                         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+                    } else if let Some(w) = &self.wslot {
+                        let ppp = ctx.pixels_per_point();
+                        ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(
+                            rect,
+                            crate::wvideo::VideoCallback { pending: w.clone(), aa: self.knobs().aa, rect_px: [rect.width() * ppp, rect.height() * ppp] },
+                        ));
                     }
                 } else if let Some(t) = &self.tex {
                     ui.painter().image(
@@ -1041,9 +991,6 @@ impl App {
                 act = titlebar(ui, top, false);
             }
         });
-        if let Some(e) = d3d_err.take() {
-            self.d3d_failed(ctx, e);
-        }
         self.handle_titlebar(ctx, act);
         if esc {
             if self.show_hud_menu {
@@ -1085,7 +1032,20 @@ impl eframe::App for App {
         let streaming = self.session.as_ref().is_some_and(|s| s.shared.got_video.load(Ordering::Relaxed));
         if streaming {
             if let Some(s) = &self.session {
-                self.stats.update(&s.shared);
+                if let Some(dt) = self.stats.update(&s.shared) {
+                    let dec = s.shared.frames.load(Ordering::Relaxed);
+                    let drp = s.shared.dropped.load(Ordering::Relaxed);
+                    let sample = crate::optimizer::Sample {
+                        dt,
+                        decoded: dec.saturating_sub(self.opt_last.0) as u32,
+                        dropped: drp.saturating_sub(self.opt_last.1) as u32,
+                        delay_ms: self.stats.delay_ms,
+                    };
+                    self.opt_last = (dec, drp);
+                    if self.settings.auto_opt {
+                        self.opt.update(sample);
+                    }
+                }
             }
             // sampel statistik tetap jalan walau layar HP diam (tidak ada frame baru)
             ctx.request_repaint_after(Duration::from_millis(500));

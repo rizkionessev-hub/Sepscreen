@@ -44,7 +44,7 @@ pub struct Frame {
     pub h: usize,
     /// terisi kalau renderer CPU
     pub rgba: Vec<u8>,
-    /// terisi kalau renderer GPU (OpenGL / Direct3D 11)
+    /// terisi kalau renderer GPU
     pub yuv: Option<Yuv>,
 }
 
@@ -73,6 +73,8 @@ pub struct Shared {
     pub finished: AtomicBool,
     /// jumlah frame yang sudah dikirim ke layar (untuk hitung FPS)
     pub frames: AtomicU64,
+    /// dari `frames`, yang tertimpa di kotak surat sebelum sempat digambar (renderer/UI tidak mengejar decoder)
+    pub dropped: AtomicU64,
     /// rata-rata (EMA) waktu dari NAL diterima sampai frame siap ditampilkan, mikrodetik
     pub delay_us: AtomicU32,
     /// RTT TCP ke HP (hanya WiFi), mikrodetik; u32::MAX = tidak ada
@@ -259,7 +261,7 @@ fn stream(
     let backlog = Arc::new(AtomicUsize::new(0));
     {
         let (sh, ctx, backlog) = (sh.clone(), ctx.clone(), backlog.clone());
-        let gpu = settings.renderer != 1; // OpenGL dan Direct3D 11 menerima bidang YUV; Software menerima RGBA
+        let gpu = settings.renderer == 0;
         std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu));
     }
 
@@ -383,7 +385,13 @@ fn decode_loop(
                     yuv.write_rgba8(&mut rgba);
                     Frame { w, h, rgba, yuv: None }
                 };
-                *sh.frame.lock().unwrap() = Some(frame);
+                {
+                    let mut slot = sh.frame.lock().unwrap();
+                    if slot.is_some() {
+                        sh.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    *slot = Some(frame);
+                }
                 let us = arrived.elapsed().as_micros().min(u32::MAX as u128 - 1) as u32;
                 let old = sh.delay_us.load(Ordering::Relaxed);
                 sh.delay_us.store(if old == 0 { us } else { (old * 7 + us) / 8 }, Ordering::Relaxed);
