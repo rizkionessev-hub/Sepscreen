@@ -2,6 +2,7 @@
 mod adb;
 mod app;
 mod audio;
+mod glass;
 mod hud;
 mod optimizer;
 mod overlay;
@@ -17,7 +18,7 @@ mod win {
     /// Overlay layered hanya ada di Windows; di OS lain tidak menampilkan apa pun.
     pub struct Overlay;
     impl Overlay {
-        pub fn new(_main_title: &str) -> Option<Overlay> {
+        pub fn new(_main_title: &str, _hide_from_capture: bool) -> Option<Overlay> {
             None
         }
         pub fn present(&mut self, _x: i32, _y: i32, _w: i32, _h: i32, _bgra: &[u8]) {}

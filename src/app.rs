@@ -4,24 +4,16 @@ use crate::settings::{self, Settings};
 use crate::stream::Session;
 use crate::win;
 use crate::yuv::{Pending, YuvRenderer};
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-// tema dari logo: hijau emerald gelap + mint, sudut tajam ala menu Valorant
-const ACCENT: Color32 = Color32::from_rgb(5, 186, 145);
-const ACCENT_HI: Color32 = Color32::from_rgb(52, 214, 176);
-const ACCENT_LO: Color32 = Color32::from_rgb(2, 140, 108);
-const BG: Color32 = Color32::from_rgb(9, 24, 22);
-const BG_DARK: Color32 = Color32::from_rgb(5, 15, 14);
-const CARD: Color32 = Color32::from_rgb(14, 37, 33);
-const CARD_HI: Color32 = Color32::from_rgb(21, 54, 48);
-const LINE: Color32 = Color32::from_rgb(34, 70, 62);
-const TEXT: Color32 = Color32::from_rgb(226, 245, 239);
-const MUTED: Color32 = Color32::from_rgb(118, 150, 141);
-const ERR: Color32 = Color32::from_rgb(255, 99, 99);
+// tema "liquid glass" hitam: warna dan penggambar kaca ada di glass.rs
+use crate::glass::{
+    self, backdrop, connect_button, glass_card, BtnMode, glass_shape, ACCENT, ACCENT_HI, ACCENT_LO, BG_DARK, CARD, ERR, LINE, MUTED, TEXT,
+};
 static STARTUP_NOTICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Pesan untuk menu saat start (mis. backend grafis gagal dan kembali ke OpenGL).
@@ -39,7 +31,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.6";
+pub const VERSION_TAG: &str = "v0.8";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
@@ -136,67 +128,8 @@ fn icon_usb(p: &egui::Painter, c: Pos2, col: Color32) {
     p.circle_filled(r + Vec2::new(0.0, -1.0), 2.0, col);
 }
 
-/// Tombol hijau kecil "Connect" (dua sudut dipotong) di kanan baris HP.
-fn connect_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, enabled: bool) -> egui::Response {
-    let resp = ui.interact(rect, id, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    let fill = if !enabled {
-        Color32::from_rgb(24, 58, 51)
-    } else if resp.is_pointer_button_down_on() {
-        ACCENT_LO
-    } else if resp.hovered() {
-        ACCENT_HI
-    } else {
-        ACCENT
-    };
-    let c = 6.0;
-    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let pts = vec![Pos2::new(l, t + c), Pos2::new(l + c, t), Pos2::new(r, t), Pos2::new(r, b - c), Pos2::new(r - c, b), Pos2::new(l, b)];
-    ui.painter().add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
-    let tc = if enabled { BG_DARK } else { Color32::from_gray(120) };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Connect", egui::FontId::proportional(12.0), tc);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
-}
-
 fn apply_theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.menu_corner_radius = CornerRadius::ZERO;
-    v.window_shadow = egui::Shadow::NONE;
-    v.popup_shadow = egui::Shadow::NONE;
-    v.panel_fill = BG;
-    v.window_fill = BG;
-    v.extreme_bg_color = BG_DARK;
-    v.faint_bg_color = CARD;
-    v.window_stroke = Stroke::new(1.0_f32, LINE);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_fill = BG;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = CornerRadius::ZERO;
-    }
-    v.widgets.inactive.bg_fill = CARD;
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.hovered.bg_fill = CARD_HI;
-    v.widgets.hovered.weak_bg_fill = CARD_HI;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.widgets.active.bg_fill = ACCENT_LO;
-    v.widgets.active.weak_bg_fill = ACCENT_LO;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.widgets.open.bg_fill = CARD;
-    v.widgets.open.weak_bg_fill = CARD;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    ctx.set_visuals(v);
+    glass::apply_theme(ctx);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -216,7 +149,7 @@ fn titlebar(ui: &mut egui::Ui, bar: Rect, title: bool) -> Tb {
     }
     if title {
         let cy = bar.center().y;
-        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(bar.left() + 12.0, cy), Vec2::splat(6.0)), 0.0, ACCENT);
+        ui.painter().circle_filled(Pos2::new(bar.left() + 12.0, cy), 3.0, ACCENT);
         let t = ui.painter().text(
             Pos2::new(bar.left() + 22.0, cy),
             egui::Align2::LEFT_CENTER,
@@ -235,8 +168,8 @@ fn titlebar(ui: &mut egui::Ui, bar: Rect, title: bool) -> Tb {
         let hot = resp.hovered();
         let p = ui.painter();
         if hot {
-            let bg = if kind == Tb::Close { Color32::from_rgb(196, 43, 28) } else { Color32::from_white_alpha(24) };
-            p.rect_filled(r, 0.0, bg);
+            let bg = if kind == Tb::Close { Color32::from_rgb(196, 43, 28) } else { glass::wg(60.0) };
+            p.circle_filled(r.center(), 9.5, bg);
         }
         let col = if hot { Color32::WHITE } else { Color32::from_gray(170) };
         let st = Stroke::new(1.3_f32, col);
@@ -327,6 +260,8 @@ pub struct App {
     gear_toggled: bool,
     soft: crate::overlay::SoftHud,
     hud_overlay: Option<win::Overlay>,
+    hud_overlay_hidden: bool,
+    force_gpu_running: bool,
     hud_img: Option<crate::overlay::Image>,
     hud_rows: Vec<hud::Row>,
     hud_graph: bool,
@@ -416,6 +351,8 @@ impl App {
             gear_toggled: false,
             soft: crate::overlay::SoftHud::new(),
             hud_overlay: None,
+            hud_overlay_hidden: true,
+            force_gpu_running: Settings::load().force_gpu,
             hud_img: None,
             hud_rows: Vec::new(),
             hud_graph: false,
@@ -487,12 +424,9 @@ impl App {
         self.handle_titlebar(ctx, act);
         let mut used_bottom = 0.0_f32;
         egui::CentralPanel::default().show(ctx, |ui| {
+            backdrop(ui.painter(), ui.max_rect());
             // daftar HP: tiap baris = ikon (USB/WiFi) + nama + tombol hijau Connect
-            egui::Frame::NONE
-                .fill(CARD)
-                .stroke(Stroke::new(1.0_f32, LINE))
-                .inner_margin(4.0)
-                .show(ui, |ui| {
+            glass_card(ui, 22.0, 6.0, |ui| {
                     ui.set_min_height(104.0);
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical().max_height(104.0).show(ui, |ui| {
@@ -507,10 +441,9 @@ impl App {
                             let sel = self.selected.as_deref() == Some(&d.serial);
                             let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), egui::Sense::click());
                             if sel {
-                                ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(5, 186, 145, 38));
-                                ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, ACCENT);
+                                ui.painter().add(glass_shape(rect.shrink2(Vec2::new(1.0, 0.0)), 16.0, 1.25));
                             } else if r.hovered() {
-                                ui.painter().rect_filled(rect, 0.0, CARD_HI);
+                                ui.painter().rect_filled(rect, 16.0, CARD);
                             }
                             let icon_col = if sel { ACCENT_HI } else { MUTED };
                             let cy = rect.center().y;
@@ -518,7 +451,7 @@ impl App {
                             let btn = Rect::from_center_size(Pos2::new(rect.right() - 8.0 - btn_w / 2.0, cy), Vec2::new(btn_w, 22.0));
                             let link_c = Pos2::new(btn.left() - 12.0 - 10.0, cy);
                             // 1) logo Android
-                            icon_android(ui.painter(), Pos2::new(rect.left() + 22.0, cy), icon_col, if sel { CARD } else { CARD });
+                            icon_android(ui.painter(), Pos2::new(rect.left() + 22.0, cy), icon_col, Color32::BLACK);
                             // 2) nama HP (dipotong kalau panjang)
                             let name_clip = Rect::from_min_max(Pos2::new(rect.left() + 40.0, rect.top()), Pos2::new(link_c.x - 16.0, rect.bottom()));
                             ui.painter().with_clip_rect(name_clip).text(
@@ -535,8 +468,20 @@ impl App {
                                 icon_usb(ui.painter(), link_c, icon_col);
                             }
                             // 4) tombol Connect
-                            let go = connect_button(ui, egui::Id::new(("connect", &d.serial)), btn, !busy && d.ready);
-                            if go.clicked() {
+                            // saat HP ini sedang dihubungkan, tombolnya berubah jadi Batal (tidak ada tombol tambahan di bawah)
+                            let this_connecting = connecting && sel;
+                            let mode = if this_connecting {
+                                BtnMode::Cancel
+                            } else if !busy && d.ready {
+                                BtnMode::Connect
+                            } else {
+                                BtnMode::Disabled
+                            };
+                            let go = connect_button(ui, egui::Id::new(("connect", &d.serial)), btn, mode);
+                            if go.clicked() && this_connecting {
+                                self.status.clear();
+                                self.stop(ctx);
+                            } else if go.clicked() {
                                 self.selected = Some(d.serial.clone());
                                 self.start(d.serial.clone(), ctx);
                             } else if r.clicked() {
@@ -558,12 +503,9 @@ impl App {
             // satu baris selalu dipesan supaya tinggi jendela tidak loncat-loncat saat status muncul/hilang
             let msg = if self.status.is_empty() { " ".to_string() } else { self.status.clone() };
             ui.add(egui::Label::new(RichText::new(msg).small().color(color)).wrap());
-            if connecting && ui.button("Batal").clicked() {
-                self.status.clear();
-                self.stop(ctx);
-            }
 
             ui.add_space(4.0);
+            glass_card(ui, 22.0, 12.0, |ui| {
             let before = self.settings.clone();
             let gap = 6.0_f32;
             let aw = ui.available_width();
@@ -606,6 +548,8 @@ impl App {
             ];
             let aa_w = 92.0_f32;
             let r_w = (aw - gap - aa_w).floor();
+            // teks yang terlalu panjang mendorong combo AA keluar kartu: potong sesuai lebar yang tersedia
+            let max_chars = (((r_w - 34.0) / 6.3).floor() as usize).max(12);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -613,7 +557,7 @@ impl App {
                 egui::ComboBox::from_id_salt("renderer")
                     .width(r_w)
                     .wrap_mode(egui::TextWrapMode::Truncate)
-                    .selected_text(clip(&shown, 34))
+                    .selected_text(clip(&shown, max_chars))
                     .show_ui(ui, |ui| {
                         for (id, label, ok) in &apis {
                             let r = ui.add_enabled(*ok, egui::SelectableLabel::new(self.settings.renderer == *id, label.as_str()));
@@ -687,6 +631,27 @@ impl App {
                 self.settings.save();
             }
 
+            ui.checkbox(&mut self.settings.hud_hide_obs, "Sembunyikan overlay statistik dari OBS").on_hover_text(
+                "Aktif: overlay FPS tidak ikut tertangkap OBS/screenshot. Matikan kalau OBS menampilkan jendela SepScreen kosong/tembus,\nlalu overlay ikut terlihat di OBS (bisa dimatikan terpisah lewat ikon gear saat layar HP tampil).",
+            );
+            if cfg!(windows) {
+                ui.checkbox(&mut self.settings.force_gpu, "Paksa GPU performa tinggi (NVIDIA/AMD)").on_hover_text(
+                    "Menyetel SepScreen ke GPU performa tinggi di Windows. Kalau OBS jalan di GPU lain (mis. Intel) dan tidak bisa menangkap jendela SepScreen,\nmatikan ini atau jalankan OBS di GPU yang sama. Perlu restart.",
+                );
+                if self.settings.force_gpu != self.force_gpu_running {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Perlu restart agar pilihan GPU berlaku.").small().color(MUTED));
+                        if ui.small_button("Restart").clicked() {
+                            self.settings.save();
+                            relaunch();
+                        }
+                    });
+                }
+            }
+
+            });
+            ui.add_space(8.0);
+
             // pairing WiFi (sekali saja per PC): disembunyikan, dibuka dari link kecil ini
             let arrow = if self.show_pair { "v" } else { ">" };
             let toggle = ui
@@ -741,8 +706,10 @@ impl App {
             Stroke::new(1.0_f32, LINE),
             egui::StrokeKind::Inside,
         );
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("win_accent")))
-            .rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(30.0, 2.0)), 0.0, ACCENT);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("win_accent"))).line_segment(
+            [Pos2::new(16.0, 0.5), Pos2::new(ctx.screen_rect().right() - 16.0, 0.5)],
+            Stroke::new(1.0_f32, glass::wg(130.0)),
+        );
     }
 
     fn handle_titlebar(&mut self, ctx: &egui::Context, act: Tb) {
@@ -769,7 +736,7 @@ impl App {
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-6.0, TITLE_H + 3.0))
             .show(ctx, |ui| {
-                egui::Frame::NONE.fill(BG).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(10.0).show(ui, |ui| {
+                egui::Frame::NONE.fill(Color32::from_rgb(18, 18, 22)).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(16.0).inner_margin(12.0).show(ui, |ui| {
                     ui.set_width(190.0);
                     ui.label(RichText::new("OVERLAY STATISTIK").small().strong().color(ACCENT));
                     ui.add_space(2.0);
@@ -857,8 +824,13 @@ impl App {
             _ => Pos2::new(inner.right() - size.x - m, inner.bottom() - size.y - m),
         };
         let px = ((pos.x * ppp).round() as i32, (pos.y * ppp).round() as i32);
+        // pengaturan "sembunyikan dari OBS" berubah: buat ulang jendela overlay
+        if self.hud_overlay.is_some() && self.hud_overlay_hidden != self.settings.hud_hide_obs {
+            self.hud_overlay = None;
+        }
         if self.hud_overlay.is_none() {
-            self.hud_overlay = win::Overlay::new(MAIN_TITLE);
+            self.hud_overlay = win::Overlay::new(MAIN_TITLE, self.settings.hud_hide_obs);
+            self.hud_overlay_hidden = self.settings.hud_hide_obs;
             self.hud_placed = None;
         }
         if let Some(o) = &mut self.hud_overlay {
@@ -1059,7 +1031,7 @@ impl eframe::App for App {
 
     // jendela utama opaque (overlay statistik adalah jendela layered terpisah, tidak lewat OpenGL)
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.035, 0.094, 0.086, 1.0]
+        glass::CLEAR
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

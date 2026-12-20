@@ -27,6 +27,10 @@ pub struct Settings {
     pub fg: u32,
     /// Auto Optimize: tuas AA/FG diturunkan otomatis kalau renderer kewalahan
     pub auto_opt: bool,
+    /// Overlay statistik dikecualikan dari capture (OBS tidak melihatnya). Mati = overlay ikut tertangkap.
+    pub hud_hide_obs: bool,
+    /// Windows: setel SepScreen ke GPU performa tinggi (NVIDIA/AMD). Mati = pengaturan itu dihapus lagi.
+    pub force_gpu: bool,
     // overlay statistik (jendela terpisah, tidak ikut tertangkap Window Capture)
     pub hud_on: bool,
     pub hud_fps: bool,
@@ -49,6 +53,8 @@ impl Default for Settings {
             aa: 0,
             fg: 0,
             auto_opt: true,
+            hud_hide_obs: true,
+            force_gpu: true,
             hud_on: true,
             hud_fps: true,
             hud_ping: true,
@@ -97,6 +103,8 @@ impl Settings {
                     ("audio", v) => s.audio = v != "0",
                     ("aa", v) => s.aa = v.parse::<u32>().ok().filter(|a| AA_LEVELS.contains(a)).unwrap_or(s.aa),
                     ("autoopt", v) => s.auto_opt = v == "1",
+                    ("hudobs", v) => s.hud_hide_obs = v == "1",
+                    ("forcegpu", v) => s.force_gpu = v == "1",
                     ("fg", v) => s.fg = v.parse::<u32>().ok().filter(|a| FG_LEVELS.contains(a)).unwrap_or(s.fg),
                     ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(API_VULKAN)).unwrap_or(s.renderer),
                     ("hud_on", v) => s.hud_on = v != "0",
@@ -115,7 +123,7 @@ impl Settings {
 
     pub fn save(&self) {
         let txt = format!(
-            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\naa={}\nfg={}\nautoopt={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
+            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\naa={}\nfg={}\nautoopt={}\nhudobs={}\nforcegpu={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
             self.max_size,
             self.fps,
             self.bitrate_mbps,
@@ -124,6 +132,8 @@ impl Settings {
             self.aa,
             self.fg,
             self.auto_opt as u8,
+            self.hud_hide_obs as u8,
+            self.force_gpu as u8,
             self.hud_on as u8,
             self.hud_fps as u8,
             self.hud_ping as u8,

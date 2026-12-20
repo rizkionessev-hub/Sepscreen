@@ -70,7 +70,7 @@ pub struct Overlay {
 
 impl Overlay {
     /// `main_title`: judul jendela utama, dijadikan pemilik overlay.
-    pub fn new(main_title: &str) -> Option<Overlay> {
+    pub fn new(main_title: &str, hide_from_capture: bool) -> Option<Overlay> {
         let owner = find(main_title)?;
         unsafe {
             let hinst = GetModuleHandleW(null());
@@ -105,8 +105,11 @@ impl Overlay {
             if hwnd.is_null() {
                 return None;
             }
-            // Windows 10 versi 2004 ke atas; di versi lama gagal dan overlay ikut tertangkap capture (tidak fatal)
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            // Windows 10 versi 2004 ke atas; di versi lama gagal dan overlay ikut tertangkap capture (tidak fatal).
+            // Bisa dimatikan dari menu ("Sembunyikan overlay dari OBS") kalau OBS ikut terganggu.
+            if hide_from_capture {
+                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
             Some(Overlay { hwnd, shown: false })
         }
     }
@@ -195,13 +198,17 @@ pub fn ensure_high_perf_gpu() {
     let Ok(exe) = std::env::current_exe() else { return };
     let exe_s = exe.to_string_lossy().to_string();
     let key = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
-    if let Some((true, out)) = reg(&["query", key, "/v", &exe_s]) {
-        if out.contains("GpuPreference=2") {
-            return;
-        }
-    }
-    let ok = matches!(reg(&["add", key, "/v", &exe_s, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]), Some((true, _)));
-    if ok && std::process::Command::new(&exe).env("SEPSCREEN_GPU_RELAUNCH", "1").spawn().is_ok() {
+    let has = matches!(reg(&["query", key, "/v", &exe_s]), Some((true, out)) if out.contains("GpuPreference=2"));
+    let force = crate::settings::Settings::load().force_gpu;
+    let changed = if force && !has {
+        matches!(reg(&["add", key, "/v", &exe_s, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]), Some((true, _)))
+    } else if !force && has {
+        // dimatikan pengguna: hapus nilai yang kita tulis supaya Windows kembali memilih GPU sendiri
+        matches!(reg(&["delete", key, "/v", &exe_s, "/f"]), Some((true, _)))
+    } else {
+        false
+    };
+    if changed && std::process::Command::new(&exe).env("SEPSCREEN_GPU_RELAUNCH", "1").spawn().is_ok() {
         std::process::exit(0);
     }
 }

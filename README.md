@@ -70,3 +70,11 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   - API grafis di menu: OpenGL, Direct3D 12 (Windows), Vulkan, Software (CPU). Direct3D 11 dan OpenGL ES tampil nonaktif karena
     kerangka UI (egui/eframe) tidak punya backend itu. Pindah antara OpenGL / Direct3D 12 / Vulkan perlu restart (ada tombol);
     kalau backend gagal dimulai, SepScreen kembali ke OpenGL dan memberi tahu. Frame Generation hanya di OpenGL.
+- v0.7: dua sakelar untuk masalah OBS menampilkan jendela SepScreen kosong/tembus:
+  - "Sembunyikan overlay statistik dari OBS" (mati = overlay tidak dikecualikan dari capture).
+  - "Paksa GPU performa tinggi" (Windows; mati = nilai preferensi GPU yang ditulis SepScreen dihapus lagi). Kalau OBS jalan di GPU lain
+    daripada SepScreen, OBS bisa gagal menangkap jendelanya; jalankan OBS di GPU yang sama (Pengaturan Windows > Tampilan > Grafis).
+- v0.8: tombol Connect pada HP yang sedang dihubungkan berubah jadi Batal (tidak ada tombol tambahan di bawah, ukuran jendela tetap). Tampilan menu bertema **liquid glass hitam** (`src/glass.rs`): latar hampir hitam dengan cahaya abu-abu lembut, kartu kaca
+  tembus pandang (gradien putih tipis, garis tepi terang, kilau di tepi atas), tombol dan dropdown berbentuk kapsul, tombol Connect
+  putih. Semua digambar dengan shape egui biasa (tanpa gambar/blur sungguhan), jadi sama di OpenGL, Direct3D 12, Vulkan, dan Software.
+  Tampilan layar HP dan overlay statistik tidak berubah.
