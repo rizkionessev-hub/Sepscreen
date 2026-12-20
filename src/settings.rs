@@ -6,6 +6,8 @@ pub const FPS: [u32; 8] = [15, 24, 30, 45, 60, 90, 120, 144];
 pub const BITRATES: [u32; 12] = [1, 2, 3, 4, 6, 8, 12, 16, 20, 30, 40, 50]; // Mbps
 /// Anti-aliasing: 0 = mati, selain itu jumlah sampel per piksel layar
 pub const AA_LEVELS: [u32; 5] = [0, 2, 4, 8, 16];
+/// Frame generation: 0 = mati, selain itu jumlah frame yang ditampilkan per frame asli
+pub const FG_LEVELS: [u32; 4] = [0, 2, 3, 4];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -13,9 +15,10 @@ pub struct Settings {
     pub fps: u32,
     pub bitrate_mbps: u32,
     pub audio: bool,
-    /// 0 = GPU (shader), 1 = CPU
+    /// 0 = OpenGL (GPU), 1 = Software (CPU), 2 = Direct3D 11 (GPU)
     pub renderer: u8,
     pub aa: u32,
+    pub fg: u32,
     // overlay statistik (jendela terpisah, tidak ikut tertangkap Window Capture)
     pub hud_on: bool,
     pub hud_fps: bool,
@@ -36,6 +39,7 @@ impl Default for Settings {
             audio: true,
             renderer: 0,
             aa: 0,
+            fg: 0,
             hud_on: true,
             hud_fps: true,
             hud_ping: true,
@@ -45,6 +49,10 @@ impl Default for Settings {
             hud_corner: 0,
         }
     }
+}
+
+pub fn fg_label(f: u32) -> String {
+    if f == 0 { "Mati".into() } else { format!("{f}x") }
 }
 
 pub fn aa_label(a: u32) -> String {
@@ -79,7 +87,8 @@ impl Settings {
                     ("bitrate_mbps", v) => s.bitrate_mbps = v.parse().unwrap_or(s.bitrate_mbps),
                     ("audio", v) => s.audio = v != "0",
                     ("aa", v) => s.aa = v.parse::<u32>().ok().filter(|a| AA_LEVELS.contains(a)).unwrap_or(s.aa),
-                    ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(1)).unwrap_or(s.renderer),
+                    ("fg", v) => s.fg = v.parse::<u32>().ok().filter(|a| FG_LEVELS.contains(a)).unwrap_or(s.fg),
+                    ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(2)).unwrap_or(s.renderer),
                     ("hud_on", v) => s.hud_on = v != "0",
                     ("hud_fps", v) => s.hud_fps = v != "0",
                     ("hud_ping", v) => s.hud_ping = v != "0",
@@ -96,13 +105,14 @@ impl Settings {
 
     pub fn save(&self) {
         let txt = format!(
-            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\naa={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
+            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\naa={}\nfg={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
             self.max_size,
             self.fps,
             self.bitrate_mbps,
             self.audio as u8,
             self.renderer,
             self.aa,
+            self.fg,
             self.hud_on as u8,
             self.hud_fps as u8,
             self.hud_ping as u8,

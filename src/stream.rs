@@ -44,7 +44,7 @@ pub struct Frame {
     pub h: usize,
     /// terisi kalau renderer CPU
     pub rgba: Vec<u8>,
-    /// terisi kalau renderer GPU
+    /// terisi kalau renderer GPU (OpenGL / Direct3D 11)
     pub yuv: Option<Yuv>,
 }
 
@@ -259,7 +259,7 @@ fn stream(
     let backlog = Arc::new(AtomicUsize::new(0));
     {
         let (sh, ctx, backlog) = (sh.clone(), ctx.clone(), backlog.clone());
-        let gpu = settings.renderer == 0;
+        let gpu = settings.renderer != 1; // OpenGL dan Direct3D 11 menerima bidang YUV; Software menerima RGBA
         std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu));
     }
 

@@ -80,6 +80,7 @@ fn push(q: &mut VecDeque<f32>, v: f32) {
     q.push_back(v);
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Row {
     label: &'static str,
     value: String,

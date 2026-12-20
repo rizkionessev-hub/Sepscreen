@@ -1,30 +1,23 @@
-//! Trik Windows untuk jendela overlay statistik:
+//! Windows: overlay statistik sebagai jendela "layered" dengan bitmap alpha per-piksel (UpdateLayeredWindow),
+//! cara standar overlay (MSI Afterburner, Rainmeter). Tidak bergantung pada OpenGL/driver/GPU, jadi pasti tembus pandang.
 //! - dikecualikan dari semua capture (OBS Window/Display Capture, screenshot): WDA_EXCLUDEFROMCAPTURE
 //! - dimiliki jendela utama (selalu di atasnya, ikut minimize, tapi tidak melayang di atas aplikasi lain)
-//! - klik tembus lewat WM_NCHITTEST -> HTTRANSPARENT (BUKAN WS_EX_LAYERED: jendela layered membuat
-//!   transparansi per-piksel DWM gagal, hasilnya kotak hitam), tidak muncul di taskbar, tidak mencuri fokus
-use std::ptr::null_mut;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
+//! - klik tembus (WS_EX_TRANSPARENT + WM_NCHITTEST), tidak muncul di taskbar, tidak mencuri fokus
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_EXSTYLE,
-    HTTRANSPARENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WDA_EXCLUDEFROMCAPTURE,
-    WM_NCHITTEST, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    RegisterClassW, SetWindowDisplayAffinity, ShowWindow, UpdateLayeredWindow, HTTRANSPARENT, MA_NOACTIVATE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
-
-/// Window proc asli milik winit (sama untuk semua jendela winit di proses ini).
-static ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-/// Klik tembus tanpa WS_EX_LAYERED: semua hit-test dijawab "transparan", Windows meneruskan klik ke jendela di bawahnya.
-unsafe extern "system" fn hud_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_NCHITTEST {
-        return HTTRANSPARENT as LRESULT;
-    }
-    let orig: WNDPROC = std::mem::transmute::<isize, WNDPROC>(ORIG_PROC.load(Ordering::Relaxed));
-    CallWindowProcW(orig, hwnd, msg, wp, lp)
-}
 
 struct Find {
     pid: u32,
@@ -57,23 +50,117 @@ fn find(title: &str) -> Option<HWND> {
     f.found
 }
 
-/// Pasang semua sifat overlay. Mengembalikan true kalau jendela sudah ketemu dan
-/// pengecualian capture berhasil dipasang (Windows 10 versi 2004 ke atas).
-pub fn setup_hud(hud_title: &str, main_title: &str) -> bool {
-    let (Some(hud), Some(main)) = (find(hud_title), find(main_title)) else { return false };
-    unsafe {
-        SetWindowLongPtrW(hud, GWLP_HWNDPARENT, main as isize);
-        let ex = GetWindowLongPtrW(hud, GWL_EXSTYLE);
-        // sengaja TANPA WS_EX_LAYERED / WS_EX_TRANSPARENT: keduanya mematikan transparansi per-piksel (jadi hitam)
-        let add = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        SetWindowLongPtrW(hud, GWL_EXSTYLE, ex | add as isize);
-        let cur = GetWindowLongPtrW(hud, GWLP_WNDPROC);
-        if cur != hud_proc as usize as isize {
-            ORIG_PROC.store(cur, Ordering::Relaxed);
-            SetWindowLongPtrW(hud, GWLP_WNDPROC, hud_proc as usize as isize);
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Jendela overlay: dibuat di thread UI (pesannya dilayani event loop winit), dihancurkan saat di-drop.
+pub struct Overlay {
+    hwnd: HWND,
+    shown: bool,
+}
+
+impl Overlay {
+    /// `main_title`: judul jendela utama, dijadikan pemilik overlay.
+    pub fn new(main_title: &str) -> Option<Overlay> {
+        let owner = find(main_title)?;
+        unsafe {
+            let hinst = GetModuleHandleW(null());
+            let class = wide("SepScreenHudLayer");
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(overlay_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: class.as_ptr(),
+            };
+            RegisterClassW(&wc); // 0 kalau kelas sudah terdaftar: tidak masalah
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                owner,
+                null_mut(),
+                hinst,
+                null::<c_void>(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            // Windows 10 versi 2004 ke atas; di versi lama gagal dan overlay ikut tertangkap capture (tidak fatal)
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            Some(Overlay { hwnd, shown: false })
         }
-        SetWindowPos(hud, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        SetWindowDisplayAffinity(hud, WDA_EXCLUDEFROMCAPTURE) != 0
+    }
+
+    /// Tampilkan bitmap BGRA (premultiplied alpha) berukuran w x h di posisi layar (x, y) dalam piksel.
+    pub fn present(&mut self, x: i32, y: i32, w: i32, h: i32, bgra: &[u8]) {
+        if w <= 0 || h <= 0 || bgra.len() < (w * h * 4) as usize {
+            return;
+        }
+        unsafe {
+            let screen = GetDC(null_mut());
+            let mem = CreateCompatibleDC(screen);
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // negatif = baris pertama di atas
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if !dib.is_null() && !bits.is_null() {
+                std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, (w * h * 4) as usize);
+                let old = SelectObject(mem, dib);
+                let dst = POINT { x, y };
+                let size = SIZE { cx: w, cy: h };
+                let src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                UpdateLayeredWindow(self.hwnd, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
+                SelectObject(mem, old);
+            }
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen);
+            if !self.shown {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                self.shown = true;
+            }
+        }
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
     }
 }
 
