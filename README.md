@@ -78,3 +78,15 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   tembus pandang (gradien putih tipis, garis tepi terang, kilau di tepi atas), tombol dan dropdown berbentuk kapsul, tombol Connect
   putih. Semua digambar dengan shape egui biasa (tanpa gambar/blur sungguhan), jadi sama di OpenGL, Direct3D 12, Vulkan, dan Software.
   Tampilan layar HP dan overlay statistik tidak berubah.
+- v0.9: **penangkapan OBS diperbaiki dan fitur yang tidak berguna dihapus**.
+  - Dihapus: Frame Generation, Anti-aliasing, Auto Optimize (yang hanya mengatur dua fitur itu), dan "Paksa GPU performa tinggi".
+    Bagian lama di atas yang menyebut fitur-fitur ini hanya riwayat. Kode shader FG/AA di `yuv.rs` dan `wvideo.rs` masih ada tetapi tidak pernah dipanggil.
+  - Penyebab OBS gagal menangkap jendela: SepScreen memaksa GPU diskrit lewat tiga jalan (registry Windows, ekspor NvOptimus/AmdPowerXpress,
+    `PowerPreference::HighPerformance` di wgpu). Kalau OBS jalan di GPU lain, penangkapan jendela rusak. Ketiganya dicabut.
+  - Saat pertama dibuka, SepScreen menghapus nilai GPU "Performa tinggi" yang ditulis versi lama (hanya yang berisi GpuPreference=2 untuk
+    sepscreen.exe) lalu menjalankan dirinya sekali lagi (tanpa jendela tambahan), supaya proses tidak lagi terkunci ke GPU itu.
+  - Di OBS: pilih Capture Method **Windows 10 (1903 and up)** kalau "Automatic" masih menangkap dengan cara lama (hasilnya ikut menampilkan jendela lain yang menimpa).
+- v0.9.1: **overlay statistik (FPS/ping/delay) tidak lagi jadi jendela Windows terpisah**, tapi digambar di dalam jendela utama.
+  Penyebab OBS gagal menangkap SepScreen sejak ada overlay: jendela layered terpisah yang dikecualikan dari capture (WDA_EXCLUDEFROMCAPTURE).
+  Sekarang hanya ada satu jendela, jadi OBS menangkapnya seperti sebelum fitur overlay ada. Akibatnya overlay ikut terlihat di OBS selama
+  menyala; matikan lewat ikon gear (saat layar HP tampil) kalau tidak ingin tampil di stream. Opsi "Sembunyikan overlay statistik dari OBS" dihapus.

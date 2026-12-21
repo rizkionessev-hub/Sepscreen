@@ -116,8 +116,7 @@ pub fn clean_gpu(raw: &str) -> String {
     }
 }
 
-/// `opt`: (teks, perlu perhatian) dari Auto Optimize; None = fitur mati.
-pub fn rows(st: &Settings, s: &Stats, gpu: &str, opt: Option<(String, bool)>) -> Vec<Row> {
+pub fn rows(st: &Settings, s: &Stats, gpu: &str) -> Vec<Row> {
     let mut v = Vec::new();
     if st.hud_fps {
         v.push(Row {
@@ -146,10 +145,6 @@ pub fn rows(st: &Settings, s: &Stats, gpu: &str, opt: Option<(String, bool)>) ->
     }
     if st.hud_render {
         v.push(Row { label: "Render", value: gpu.to_string(), color: TEAL, hist: None, floor: 0.0 });
-    }
-    if let Some((text, warn)) = opt {
-        let color = if warn { Color32::from_rgb(250, 204, 21) } else { TEAL };
-        v.push(Row { label: "Optimize", value: text, color, hist: None, floor: 0.0 });
     }
     v
 }

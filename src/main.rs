@@ -4,7 +4,6 @@ mod app;
 mod audio;
 mod glass;
 mod hud;
-mod optimizer;
 mod overlay;
 mod settings;
 mod stream;
@@ -15,15 +14,7 @@ mod yuv;
 mod win;
 #[cfg(not(windows))]
 mod win {
-    /// Overlay layered hanya ada di Windows; di OS lain tidak menampilkan apa pun.
-    pub struct Overlay;
-    impl Overlay {
-        pub fn new(_main_title: &str, _hide_from_capture: bool) -> Option<Overlay> {
-            None
-        }
-        pub fn present(&mut self, _x: i32, _y: i32, _w: i32, _h: i32, _bgra: &[u8]) {}
-    }
-    pub fn ensure_high_perf_gpu() {}
+    pub fn clear_gpu_preference() {}
 }
 
 /// Opsi jendela; `api` memilih backend grafis: OpenGL (glow) atau wgpu (Direct3D 12 / Vulkan).
@@ -46,15 +37,16 @@ fn native_options(api: u8) -> eframe::NativeOptions {
         let mut setup = WgpuSetupCreateNew::default();
         setup.instance_descriptor.backends =
             if api == settings::API_D3D12 { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::VULKAN };
-        setup.power_preference = eframe::wgpu::PowerPreference::HighPerformance;
+        // pilihan GPU biasa (tidak dipaksa ke GPU diskrit), supaya satu GPU dengan OBS dan penangkapan jendela normal
+        setup.power_preference = eframe::wgpu::PowerPreference::None;
         o.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
     }
     o
 }
 
 fn main() -> eframe::Result {
-    // paksa Windows memakai GPU performa tinggi (NVIDIA/AMD), bukan grafis bawaan Intel
-    win::ensure_high_perf_gpu();
+    // versi lama memaksa GPU performa tinggi lewat registry Windows; cabut supaya OBS bisa menangkap jendela ini
+    win::clear_gpu_preference();
     let api = settings::Settings::load().renderer;
     let res = eframe::run_native(app::MAIN_TITLE, native_options(api), Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
     match res {

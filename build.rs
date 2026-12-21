@@ -7,10 +7,5 @@ fn main() {
         if let Err(e) = res.compile() {
             println!("cargo:warning=gagal menanam ikon exe: {e}");
         }
-        // ekspor penanda "pakai GPU performa tinggi" dari exe (dibaca driver NVIDIA/AMD)
-        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            println!("cargo:rustc-link-arg-bins=/EXPORT:NvOptimusEnablement,DATA");
-            println!("cargo:rustc-link-arg-bins=/EXPORT:AmdPowerXpressRequestHighPerformance,DATA");
-        }
     }
 }

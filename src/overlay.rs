@@ -1,4 +1,4 @@
-//! Overlay statistik digambar di CPU ke bitmap RGBA (tanpa OpenGL), lalu ditampilkan sebagai jendela layered Windows.
+//! Overlay statistik digambar di CPU ke bitmap (tanpa OpenGL), lalu ditampilkan sebagai tekstur di jendela utama.
 //! Isi digambar oleh `hud::paint` lewat egui::Context pribadi (font sama), hasil tessellation-nya dirasterisasi
 //! sendiri: segitiga bertekstur + warna vertex, blending premultiplied di ruang gamma (sama seperti egui_glow).
 use crate::hud::{self, Row};
@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 
-/// Bitmap BGRA premultiplied, siap untuk UpdateLayeredWindow.
+/// Bitmap BGRA premultiplied.
 pub struct Image {
     pub w: i32,
     pub h: i32,

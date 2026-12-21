@@ -2,7 +2,6 @@ use crate::adb::{self, Device};
 use crate::hud::{self, Stats};
 use crate::settings::{self, Settings};
 use crate::stream::Session;
-use crate::win;
 use crate::yuv::{Pending, YuvRenderer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +30,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.8";
+pub const VERSION_TAG: &str = "v0.9.1";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
@@ -46,14 +45,6 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// Opsi tekstur jalur CPU: anti-aliasing aktif -> mipmap trilinear (halus saat video diperkecil).
-fn tex_opts(aa: u32) -> egui::TextureOptions {
-    if aa > 0 {
-        egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }
-    } else {
-        egui::TextureOptions::LINEAR
-    }
-}
-
 /// Lebar menu tetap; tinggi menyesuaikan isi (dihitung tiap frame, lihat `App::menu`).
 const MENU_W: f32 = 352.0;
 const MENU_H_DEFAULT: f32 = TITLE_H + 268.0;
@@ -251,22 +242,18 @@ pub struct App {
     resized: bool,
     menu_h: f32,
     active_renderer: u8,
-    opt: crate::optimizer::Optimizer,
-    opt_last: (u64, u64),
     stats: Stats,
     gpu: String,
     cpu: String,
     show_hud_menu: bool,
     gear_toggled: bool,
     soft: crate::overlay::SoftHud,
-    hud_overlay: Option<win::Overlay>,
-    hud_overlay_hidden: bool,
-    force_gpu_running: bool,
-    hud_img: Option<crate::overlay::Image>,
+    /// overlay statistik: digambar di dalam jendela utama (bukan jendela Windows terpisah)
+    hud_tex: Option<egui::TextureHandle>,
+    hud_px: (i32, i32),
     hud_rows: Vec<hud::Row>,
     hud_graph: bool,
     hud_ppp: f32,
-    hud_placed: Option<(i32, i32)>,
     yuv: Option<Arc<Mutex<YuvRenderer>>>,
     gpu_frame: bool,
     /// serah-terima frame ke backend wgpu (None kalau berjalan di OpenGL)
@@ -342,22 +329,17 @@ impl App {
             resized: false,
             menu_h: 0.0,
             active_renderer: 0,
-            opt: crate::optimizer::Optimizer::new(crate::optimizer::Knobs { aa: 0, fg: 0 }),
-            opt_last: (0, 0),
             stats: Stats::new(""),
             gpu,
             cpu: crate::sysinfo::cpu_name(),
             show_hud_menu: false,
             gear_toggled: false,
             soft: crate::overlay::SoftHud::new(),
-            hud_overlay: None,
-            hud_overlay_hidden: true,
-            force_gpu_running: Settings::load().force_gpu,
-            hud_img: None,
+            hud_tex: None,
+            hud_px: (0, 0),
             hud_rows: Vec::new(),
             hud_graph: false,
             hud_ppp: 1.0,
-            hud_placed: None,
             yuv,
             gpu_frame: false,
             wslot,
@@ -374,9 +356,6 @@ impl App {
         let gpu_path = self.yuv.is_some() || self.wslot.is_some();
         st.renderer = if st.renderer == settings::API_SOFT || !gpu_path { 1 } else { 0 };
         self.active_renderer = st.renderer;
-        let fg_ok = st.renderer == 0 && self.yuv.as_ref().is_some_and(|y| y.lock().unwrap().fg_ok);
-        self.opt = crate::optimizer::Optimizer::new(crate::optimizer::Knobs { aa: st.aa, fg: if fg_ok { st.fg } else { 0 } });
-        self.opt_last = (0, 0);
         self.session = Some(Session::start(serial, st, ctx.clone()));
     }
 
@@ -538,7 +517,7 @@ impl App {
                         }
                     });
             });
-            // baris 2: API grafis (seperti pengaturan game) | anti-aliasing
+            // baris 2: API grafis (seperti pengaturan game)
             let gpu_n = self.gpu.clone();
             let apis: [(u8, String, bool); 4] = [
                 (settings::API_GL, format!("OpenGL ({gpu_n})"), true),
@@ -546,9 +525,8 @@ impl App {
                 (settings::API_VULKAN, format!("Vulkan ({gpu_n})"), cfg!(any(windows, target_os = "linux"))),
                 (settings::API_SOFT, format!("Software ({})", self.cpu), true),
             ];
-            let aa_w = 92.0_f32;
-            let r_w = (aw - gap - aa_w).floor();
-            // teks yang terlalu panjang mendorong combo AA keluar kartu: potong sesuai lebar yang tersedia
+            let r_w = aw.floor();
+            // teks yang terlalu panjang mendorong combo keluar kartu: potong sesuai lebar yang tersedia
             let max_chars = (((r_w - 34.0) / 6.3).floor() as usize).max(12);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -576,16 +554,6 @@ impl App {
                     })
                     .response
                     .on_hover_text("API grafis untuk menggambar. Pindah antara OpenGL / Direct3D 12 / Vulkan perlu restart (ada tombol Restart). Software = konversi warna oleh prosesor.");
-                egui::ComboBox::from_id_salt("aa")
-                    .width(aa_w)
-                    .selected_text(format!("AA {}", settings::aa_label(self.settings.aa)))
-                    .show_ui(ui, |ui| {
-                        for v in settings::AA_LEVELS {
-                            ui.selectable_value(&mut self.settings.aa, v, settings::aa_label(v));
-                        }
-                    })
-                    .response
-                    .on_hover_text("Anti-aliasing. GPU: supersampling 2x/4x/8x/16x sampel per piksel. CPU: mipmap (aktif jika tidak Mati). Terasa saat video diperkecil.");
             });
             // pindah backend (OpenGL <-> Direct3D 12 <-> Vulkan) hanya bisa saat start
             let want = self.settings.renderer;
@@ -600,55 +568,11 @@ impl App {
                     }
                 });
             }
-            // baris 3: frame generation (interpolasi frame berbasis gerak di GPU)
             ui.add_space(2.0);
-            let fg_ok = self.yuv.as_ref().is_some_and(|y| y.lock().unwrap().fg_ok) && self.settings.renderer == 0;
-            ui.add_enabled_ui(fg_ok, |ui| {
-                let txt = if fg_ok {
-                    format!("Frame Generation: {}", settings::fg_label(self.settings.fg))
-                } else {
-                    "Frame Generation: hanya di OpenGL".to_string()
-                };
-                egui::ComboBox::from_id_salt("fg")
-                    .width(aw)
-                    .wrap_mode(egui::TextWrapMode::Truncate)
-                    .selected_text(txt)
-                    .show_ui(ui, |ui| {
-                        for v in settings::FG_LEVELS {
-                            ui.selectable_value(&mut self.settings.fg, v, settings::fg_label(v));
-                        }
-                    })
-                    .response
-                    .on_hover_text(
-                        "Menyisipkan frame buatan di antara frame HP (interpolasi gerak di GPU, bukan AI neural) supaya gerakan terlihat lebih halus.\nMenambah delay sekitar setengah interval frame. Tidak bisa membuat frame yang tidak pernah sampai (patah karena jaringan).",
-                    );
-            });
             ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
-            ui.checkbox(&mut self.settings.auto_opt, "Auto Optimize (jaga FPS tetap stabil)").on_hover_text(
-                "Memantau frame yang tidak terkejar renderer. Kalau renderer kewalahan, Frame Generation lalu Anti-aliasing diturunkan bertahap,\ndan dinaikkan lagi saat beban hilang. Pengendali adaptif (bukan jaringan neural). Status tampil di overlay (baris Optimize).",
-            );
             if self.settings != before {
                 self.settings.save();
             }
-
-            ui.checkbox(&mut self.settings.hud_hide_obs, "Sembunyikan overlay statistik dari OBS").on_hover_text(
-                "Aktif: overlay FPS tidak ikut tertangkap OBS/screenshot. Matikan kalau OBS menampilkan jendela SepScreen kosong/tembus,\nlalu overlay ikut terlihat di OBS (bisa dimatikan terpisah lewat ikon gear saat layar HP tampil).",
-            );
-            if cfg!(windows) {
-                ui.checkbox(&mut self.settings.force_gpu, "Paksa GPU performa tinggi (NVIDIA/AMD)").on_hover_text(
-                    "Menyetel SepScreen ke GPU performa tinggi di Windows. Kalau OBS jalan di GPU lain (mis. Intel) dan tidak bisa menangkap jendela SepScreen,\nmatikan ini atau jalankan OBS di GPU yang sama. Perlu restart.",
-                );
-                if self.settings.force_gpu != self.force_gpu_running {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Perlu restart agar pilihan GPU berlaku.").small().color(MUTED));
-                        if ui.small_button("Restart").clicked() {
-                            self.settings.save();
-                            relaunch();
-                        }
-                    });
-                }
-            }
-
             });
             ui.add_space(8.0);
 
@@ -777,15 +701,6 @@ impl App {
     /// dan dikecualikan dari capture lewat Windows API, FPS/ping tidak terbaca di OBS.
     /// Overlay statistik: digambar di CPU ke bitmap alpha, ditampilkan sebagai jendela layered Windows di atas
     /// jendela utama. Per-piksel tembus pandang, klik tembus, tidak ikut tertangkap OBS.
-    /// Tuas AA/FG yang dipakai sekarang: pengaturan pengguna, atau hasil Auto Optimize kalau aktif.
-    fn knobs(&self) -> crate::optimizer::Knobs {
-        if self.settings.auto_opt {
-            self.opt.knobs()
-        } else {
-            crate::optimizer::Knobs { aa: self.settings.aa, fg: if self.active_renderer == 0 { self.settings.fg } else { 0 } }
-        }
-    }
-
     fn hud_window(&mut self, ctx: &egui::Context, streaming: bool) {
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         let renderer_name = if self.active_renderer != 0 {
@@ -795,50 +710,48 @@ impl App {
         } else {
             self.gpu.clone()
         };
-        let opt_row = self.settings.auto_opt.then(|| (self.opt.label(), self.opt.status != crate::optimizer::Status::Normal));
-        let rows = hud::rows(&self.settings, &self.stats, &renderer_name, opt_row);
+        let rows = hud::rows(&self.settings, &self.stats, &renderer_name);
         if !streaming || minimized || !self.settings.hud_on || rows.is_empty() {
-            self.hud_overlay = None; // jendela dihancurkan
-            self.hud_img = None;
+            self.hud_tex = None;
             self.hud_rows.clear();
-            self.hud_placed = None;
             return;
         }
-        let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else { return };
         let ppp = ctx.pixels_per_point();
         let graph = self.settings.hud_graph;
-        if self.hud_img.is_none() || self.hud_rows != rows || self.hud_graph != graph || (self.hud_ppp - ppp).abs() > 0.001 {
-            self.hud_img = self.soft.render(&rows, graph, ppp);
+        if self.hud_tex.is_none() || self.hud_rows != rows || self.hud_graph != graph || (self.hud_ppp - ppp).abs() > 0.001 {
+            if let Some(img) = self.soft.render(&rows, graph, ppp) {
+                // bitmap BGRA premultiplied -> tekstur egui (premultiplied juga)
+                let px: Vec<Color32> =
+                    img.bgra.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3])).collect();
+                let ci = egui::ColorImage { size: [img.w as usize, img.h as usize], pixels: px };
+                match &mut self.hud_tex {
+                    Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
+                    None => self.hud_tex = Some(ctx.load_texture("hud", ci, egui::TextureOptions::LINEAR)),
+                }
+                self.hud_px = (img.w, img.h);
+            }
             self.hud_rows = rows;
             self.hud_graph = graph;
             self.hud_ppp = ppp;
-            self.hud_placed = None; // gambar baru: tampilkan ulang
         }
-        let Some(img) = &self.hud_img else { return };
-        let size = Vec2::new(img.w as f32 / ppp, img.h as f32 / ppp);
-        let (m, top) = (8.0, inner.top() + TITLE_H + 2.0);
+        let Some(tex) = &self.hud_tex else { return };
+        // digambar di jendela utama (selalu di atas video), bukan jendela terpisah: OBS menangkap jendela ini seperti biasa
+        let size = Vec2::new(self.hud_px.0 as f32 / ppp, self.hud_px.1 as f32 / ppp);
+        let scr = ctx.screen_rect();
+        let (m, top) = (8.0, scr.top() + TITLE_H + 2.0);
         let pos = match self.settings.hud_corner {
-            0 => Pos2::new(inner.left() + m, top),
-            1 => Pos2::new(inner.right() - size.x - m, top),
-            2 => Pos2::new(inner.left() + m, inner.bottom() - size.y - m),
-            _ => Pos2::new(inner.right() - size.x - m, inner.bottom() - size.y - m),
+            0 => Pos2::new(scr.left() + m, top),
+            1 => Pos2::new(scr.right() - size.x - m, top),
+            2 => Pos2::new(scr.left() + m, scr.bottom() - size.y - m),
+            _ => Pos2::new(scr.right() - size.x - m, scr.bottom() - size.y - m),
         };
-        let px = ((pos.x * ppp).round() as i32, (pos.y * ppp).round() as i32);
-        // pengaturan "sembunyikan dari OBS" berubah: buat ulang jendela overlay
-        if self.hud_overlay.is_some() && self.hud_overlay_hidden != self.settings.hud_hide_obs {
-            self.hud_overlay = None;
-        }
-        if self.hud_overlay.is_none() {
-            self.hud_overlay = win::Overlay::new(MAIN_TITLE, self.settings.hud_hide_obs);
-            self.hud_overlay_hidden = self.settings.hud_hide_obs;
-            self.hud_placed = None;
-        }
-        if let Some(o) = &mut self.hud_overlay {
-            if self.hud_placed != Some(px) {
-                o.present(px.0, px.1, img.w, img.h, &img.bgra);
-                self.hud_placed = Some(px);
-            }
-        }
+        let pos = Pos2::new((pos.x * ppp).round() / ppp, (pos.y * ppp).round() / ppp); // pas di piksel
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud_layer"))).image(
+            tex.id(),
+            Rect::from_min_size(pos, size),
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 
     fn viewer(&mut self, ctx: &egui::Context) {
@@ -856,7 +769,7 @@ impl App {
                     }
                     None => {
                         let img = egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba);
-                        let opts = tex_opts(self.knobs().aa);
+                        let opts = egui::TextureOptions::LINEAR;
                         match &mut self.tex {
                             Some(t) => t.set(img, opts),
                             None => self.tex = Some(ctx.load_texture("layar", img, opts)),
@@ -903,22 +816,16 @@ impl App {
                 let rect = egui::Rect::from_center_size(avail.center(), ts * k);
                 if self.gpu_frame {
                     if let Some(r) = self.yuv.clone() {
-                        let kn = self.knobs();
-                        let (aa, fg) = (kn.aa as i32, kn.fg);
-                        if fg > 1 {
-                            // frame sisipan dijadwalkan per interval/n: repaint terus selama frame generation aktif
-                            ctx.request_repaint();
-                        }
                         let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
                             let v = info.viewport_in_pixels();
-                            r.lock().unwrap().paint(painter.gl(), v.width_px, v.height_px, aa, fg);
+                            r.lock().unwrap().paint(painter.gl(), v.width_px, v.height_px, 0, 0);
                         });
                         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
                     } else if let Some(w) = &self.wslot {
                         let ppp = ctx.pixels_per_point();
                         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(
                             rect,
-                            crate::wvideo::VideoCallback { pending: w.clone(), aa: self.knobs().aa, rect_px: [rect.width() * ppp, rect.height() * ppp] },
+                            crate::wvideo::VideoCallback { pending: w.clone(), aa: 0, rect_px: [rect.width() * ppp, rect.height() * ppp] },
                         ));
                     }
                 } else if let Some(t) = &self.tex {
@@ -1004,20 +911,7 @@ impl eframe::App for App {
         let streaming = self.session.as_ref().is_some_and(|s| s.shared.got_video.load(Ordering::Relaxed));
         if streaming {
             if let Some(s) = &self.session {
-                if let Some(dt) = self.stats.update(&s.shared) {
-                    let dec = s.shared.frames.load(Ordering::Relaxed);
-                    let drp = s.shared.dropped.load(Ordering::Relaxed);
-                    let sample = crate::optimizer::Sample {
-                        dt,
-                        decoded: dec.saturating_sub(self.opt_last.0) as u32,
-                        dropped: drp.saturating_sub(self.opt_last.1) as u32,
-                        delay_ms: self.stats.delay_ms,
-                    };
-                    self.opt_last = (dec, drp);
-                    if self.settings.auto_opt {
-                        self.opt.update(sample);
-                    }
-                }
+                let _ = self.stats.update(&s.shared);
             }
             // sampel statistik tetap jalan walau layar HP diam (tidak ada frame baru)
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -1029,7 +923,7 @@ impl eframe::App for App {
         self.hud_window(ctx, streaming && self.session.is_some());
     }
 
-    // jendela utama opaque (overlay statistik adalah jendela layered terpisah, tidak lewat OpenGL)
+    // jendela utama opaque; satu-satunya jendela SepScreen (overlay statistik digambar di dalamnya)
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         glass::CLEAR
     }
