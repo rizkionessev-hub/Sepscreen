@@ -23,3 +23,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphic
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# versi lokal egui-winit: hanya menambah nama kelas jendela Win32 "SDL_app" supaya OBS Window Capture (Automatic) memakai WGC
+# (lihat vendor/egui-winit/src/lib.rs, cari "SepScreen")
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }
+

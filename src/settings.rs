@@ -19,7 +19,10 @@ pub struct Settings {
     pub audio: bool,
     /// 0 = GPU (shader), 1 = CPU
     pub renderer: u8,
-    // overlay statistik (digambar di dalam jendela utama, ikut terlihat di OBS selama menyala)
+    /// Overlay statistik dikecualikan dari semua capture (WDA_EXCLUDEFROMCAPTURE). Default mati: overlay adalah jendela terpisah,
+    /// jadi Window Capture OBS atas jendela utama tidak menangkapnya; pengecualian ini hanya perlu kalau memakai Display Capture.
+    pub hud_hide_capture: bool,
+    // overlay statistik (jendela terpisah)
     pub hud_on: bool,
     pub hud_fps: bool,
     pub hud_ping: bool,
@@ -38,6 +41,7 @@ impl Default for Settings {
             bitrate_mbps: 6,
             audio: true,
             renderer: 0,
+            hud_hide_capture: false,
             hud_on: true,
             hud_fps: true,
             hud_ping: true,
@@ -77,6 +81,7 @@ impl Settings {
                     ("bitrate_mbps", v) => s.bitrate_mbps = v.parse().unwrap_or(s.bitrate_mbps),
                     ("audio", v) => s.audio = v != "0",
                     ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(API_VULKAN)).unwrap_or(s.renderer),
+                    ("hide_capture", v) => s.hud_hide_capture = v == "1",
                     ("hud_on", v) => s.hud_on = v != "0",
                     ("hud_fps", v) => s.hud_fps = v != "0",
                     ("hud_ping", v) => s.hud_ping = v != "0",
@@ -93,12 +98,13 @@ impl Settings {
 
     pub fn save(&self) {
         let txt = format!(
-            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
+            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\nhide_capture={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
             self.max_size,
             self.fps,
             self.bitrate_mbps,
             self.audio as u8,
             self.renderer,
+            self.hud_hide_capture as u8,
             self.hud_on as u8,
             self.hud_fps as u8,
             self.hud_ping as u8,

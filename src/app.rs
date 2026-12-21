@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // tema "liquid glass" hitam: warna dan penggambar kaca ada di glass.rs
+use crate::win;
 use crate::glass::{
     self, backdrop, connect_button, glass_card, BtnMode, glass_shape, ACCENT, ACCENT_HI, ACCENT_LO, BG_DARK, CARD, ERR, LINE, MUTED, TEXT,
 };
@@ -30,7 +31,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.9.1";
+pub const VERSION_TAG: &str = "v0.9.4";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
@@ -248,9 +249,10 @@ pub struct App {
     show_hud_menu: bool,
     gear_toggled: bool,
     soft: crate::overlay::SoftHud,
-    /// overlay statistik: digambar di dalam jendela utama (bukan jendela Windows terpisah)
-    hud_tex: Option<egui::TextureHandle>,
-    hud_px: (i32, i32),
+    hud_overlay: Option<win::Overlay>,
+    hud_overlay_hidden: bool,
+    hud_img: Option<crate::overlay::Image>,
+    hud_placed: Option<(i32, i32)>,
     hud_rows: Vec<hud::Row>,
     hud_graph: bool,
     hud_ppp: f32,
@@ -335,8 +337,10 @@ impl App {
             show_hud_menu: false,
             gear_toggled: false,
             soft: crate::overlay::SoftHud::new(),
-            hud_tex: None,
-            hud_px: (0, 0),
+            hud_overlay: None,
+            hud_overlay_hidden: false,
+            hud_img: None,
+            hud_placed: None,
             hud_rows: Vec::new(),
             hud_graph: false,
             hud_ppp: 1.0,
@@ -573,6 +577,9 @@ impl App {
             if self.settings != before {
                 self.settings.save();
             }
+            ui.checkbox(&mut self.settings.hud_hide_capture, "Sembunyikan overlay dari Display Capture").on_hover_text(
+                "Mati (disarankan): overlay FPS adalah jendela terpisah, jadi Window Capture OBS atas jendela SepScreen tidak menangkapnya dan capture normal.\nNyalakan hanya kalau OBS memakai Display Capture (tangkap seluruh layar) dan kamu tidak ingin overlay terlihat. Pengecualian ini bisa mengganggu Window Capture.",
+            );
             });
             ui.add_space(8.0);
 
@@ -712,46 +719,47 @@ impl App {
         };
         let rows = hud::rows(&self.settings, &self.stats, &renderer_name);
         if !streaming || minimized || !self.settings.hud_on || rows.is_empty() {
-            self.hud_tex = None;
+            self.hud_overlay = None; // jendela dihancurkan
+            self.hud_img = None;
             self.hud_rows.clear();
+            self.hud_placed = None;
             return;
         }
+        let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else { return };
         let ppp = ctx.pixels_per_point();
         let graph = self.settings.hud_graph;
-        if self.hud_tex.is_none() || self.hud_rows != rows || self.hud_graph != graph || (self.hud_ppp - ppp).abs() > 0.001 {
-            if let Some(img) = self.soft.render(&rows, graph, ppp) {
-                // bitmap BGRA premultiplied -> tekstur egui (premultiplied juga)
-                let px: Vec<Color32> =
-                    img.bgra.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3])).collect();
-                let ci = egui::ColorImage { size: [img.w as usize, img.h as usize], pixels: px };
-                match &mut self.hud_tex {
-                    Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                    None => self.hud_tex = Some(ctx.load_texture("hud", ci, egui::TextureOptions::LINEAR)),
-                }
-                self.hud_px = (img.w, img.h);
-            }
+        if self.hud_img.is_none() || self.hud_rows != rows || self.hud_graph != graph || (self.hud_ppp - ppp).abs() > 0.001 {
+            self.hud_img = self.soft.render(&rows, graph, ppp);
             self.hud_rows = rows;
             self.hud_graph = graph;
             self.hud_ppp = ppp;
+            self.hud_placed = None; // gambar baru: tampilkan ulang
         }
-        let Some(tex) = &self.hud_tex else { return };
-        // digambar di jendela utama (selalu di atas video), bukan jendela terpisah: OBS menangkap jendela ini seperti biasa
-        let size = Vec2::new(self.hud_px.0 as f32 / ppp, self.hud_px.1 as f32 / ppp);
-        let scr = ctx.screen_rect();
-        let (m, top) = (8.0, scr.top() + TITLE_H + 2.0);
+        let Some(img) = &self.hud_img else { return };
+        let size = Vec2::new(img.w as f32 / ppp, img.h as f32 / ppp);
+        let (m, top) = (8.0, inner.top() + TITLE_H + 2.0);
         let pos = match self.settings.hud_corner {
-            0 => Pos2::new(scr.left() + m, top),
-            1 => Pos2::new(scr.right() - size.x - m, top),
-            2 => Pos2::new(scr.left() + m, scr.bottom() - size.y - m),
-            _ => Pos2::new(scr.right() - size.x - m, scr.bottom() - size.y - m),
+            0 => Pos2::new(inner.left() + m, top),
+            1 => Pos2::new(inner.right() - size.x - m, top),
+            2 => Pos2::new(inner.left() + m, inner.bottom() - size.y - m),
+            _ => Pos2::new(inner.right() - size.x - m, inner.bottom() - size.y - m),
         };
-        let pos = Pos2::new((pos.x * ppp).round() / ppp, (pos.y * ppp).round() / ppp); // pas di piksel
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("hud_layer"))).image(
-            tex.id(),
-            Rect::from_min_size(pos, size),
-            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let px = ((pos.x * ppp).round() as i32, (pos.y * ppp).round() as i32);
+        // pengaturan "sembunyikan dari OBS" berubah: buat ulang jendela overlay
+        if self.hud_overlay.is_some() && self.hud_overlay_hidden != self.settings.hud_hide_capture {
+            self.hud_overlay = None;
+        }
+        if self.hud_overlay.is_none() {
+            self.hud_overlay = win::Overlay::new(MAIN_TITLE, self.settings.hud_hide_capture);
+            self.hud_overlay_hidden = self.settings.hud_hide_capture;
+            self.hud_placed = None;
+        }
+        if let Some(o) = &mut self.hud_overlay {
+            if self.hud_placed != Some(px) {
+                o.present(px.0, px.1, img.w, img.h, &img.bgra);
+                self.hud_placed = Some(px);
+            }
+        }
     }
 
     fn viewer(&mut self, ctx: &egui::Context) {
@@ -923,7 +931,7 @@ impl eframe::App for App {
         self.hud_window(ctx, streaming && self.session.is_some());
     }
 
-    // jendela utama opaque; satu-satunya jendela SepScreen (overlay statistik digambar di dalamnya)
+    // jendela utama opaque (overlay statistik adalah jendela layered terpisah, tidak lewat OpenGL)
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         glass::CLEAR
     }

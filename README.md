@@ -86,7 +86,15 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   - Saat pertama dibuka, SepScreen menghapus nilai GPU "Performa tinggi" yang ditulis versi lama (hanya yang berisi GpuPreference=2 untuk
     sepscreen.exe) lalu menjalankan dirinya sekali lagi (tanpa jendela tambahan), supaya proses tidak lagi terkunci ke GPU itu.
   - Di OBS: pilih Capture Method **Windows 10 (1903 and up)** kalau "Automatic" masih menangkap dengan cara lama (hasilnya ikut menampilkan jendela lain yang menimpa).
-- v0.9.1: **overlay statistik (FPS/ping/delay) tidak lagi jadi jendela Windows terpisah**, tapi digambar di dalam jendela utama.
-  Penyebab OBS gagal menangkap SepScreen sejak ada overlay: jendela layered terpisah yang dikecualikan dari capture (WDA_EXCLUDEFROMCAPTURE).
-  Sekarang hanya ada satu jendela, jadi OBS menangkapnya seperti sebelum fitur overlay ada. Akibatnya overlay ikut terlihat di OBS selama
-  menyala; matikan lewat ikon gear (saat layar HP tampil) kalau tidak ingin tampil di stream. Opsi "Sembunyikan overlay statistik dari OBS" dihapus.
+- v0.9.2: **overlay statistik kembali jadi jendela transparan terpisah, dan Window Capture OBS tetap normal (Capture Method "Automatic" tidak perlu diganti).**
+  - Dugaan penyebab (dari membaca kode OBS dan dokumentasi Windows, belum diuji di PC): dengan "Automatic", OBS memakai BitBlt untuk
+    jendela SepScreen (kelasnya tidak ada di daftar WGC OBS). Overlay terpisah tidak ikut tertangkap cara ini, jadi pengecualian capture
+    (WDA_EXCLUDEFROMCAPTURE) yang dulu dipasang di overlay tidak perlu dan diduga yang mengacaukan capture.
+  - Pengecualian itu sekarang **mati secara default**. Opsi "Sembunyikan overlay dari Display Capture" (kunci cfg baru `hide_capture`;
+    nilai lama `hudobs` diabaikan) hanya perlu kalau OBS memakai Display Capture dan overlay tidak boleh terlihat.
+
+- v0.9.4: **OBS Window Capture (Automatic) tidak lagi tembus.** Mode Automatic OBS memilih metode capture dari nama kelas jendela:
+  kelas bawaan winit jatuh ke BitBlt, yang untuk jendela OpenGL sering menangkap isi layar di belakang jendela. SepScreen sekarang
+  memakai nama kelas jendela `SDL_app` (ada di daftar OBS untuk otomatis memakai Windows Graphics Capture). Perubahannya satu blok
+  kecil di `vendor/egui-winit/src/lib.rs` (cari "SepScreen"). Butuh Windows 10 versi 1903 ke atas; di versi lebih lama OBS tetap BitBlt.
+  Kalau sumber Window Capture lama di OBS masih kosong, pilih ulang jendela `[sepscreen.exe]: SepScreen` di dropdown Window.
