@@ -2,6 +2,7 @@
 mod adb;
 mod app;
 mod audio;
+mod control;
 mod glass;
 mod hud;
 mod log;

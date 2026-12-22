@@ -108,3 +108,10 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
     Detail teknis: `vendor/eframe/src/native/glow_integration.rs` (cari "SepScreen") memilih jenis konteks lewat variabel `SEPSCREEN_GL_API`.
   - **ADB ikut ditutup saat SepScreen ditutup** (`adb kill-server`). Aktivitas penting dicatat di `sepscreen.log` (sebelah exe):
     mulai/tutup aplikasi, API grafis yang aktif, sesi mirroring, dan penutupan ADB.
+
+- v0.9.6: **Kendalikan HP lewat PC.** Centang "Kendalikan HP lewat PC" di menu depan (bawaan: tercentang). Kalau dicentang, mouse dan keyboard
+  diteruskan ke HP lewat saluran kontrol scrcpy: klik kiri/seret = sentuh/geser, klik kanan = Back, klik tengah = Home, roda mouse = scroll,
+  ketikan = teks, Enter/Backspace/Delete/Tab/panah = tombol. Pintasan: Ctrl+H Home, Ctrl+B Back, Ctrl+S aplikasi terbaru,
+  Ctrl+N panel notifikasi (Ctrl+Shift+N tutup), Ctrl+P Power. Kalau tidak dicentang, SepScreen hanya menampilkan layar (seret layar = pindah jendela seperti biasa).
+  Saat kendali aktif, pindah jendela lewat titlebar di tepi atas (muncul saat mouse di sana); `Esc` tetap kembali ke menu.
+  Xiaomi/MIUI: aktifkan "Debugging USB (Pengaturan keamanan)" di Opsi pengembang, kalau tidak HP menolak input (SepScreen menampilkan pesannya).

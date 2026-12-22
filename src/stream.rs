@@ -4,7 +4,7 @@ use crate::audio;
 use crate::settings::Settings;
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -79,6 +79,19 @@ pub struct Shared {
     pub delay_us: AtomicU32,
     /// RTT TCP ke HP (hanya WiFi), mikrodetik; u32::MAX = tidak ada
     pub ping_us: AtomicU32,
+    /// jalur kirim pesan kendali ke HP (ada hanya kalau kendali dinyalakan dan sudah tersambung)
+    pub ctl: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+}
+
+impl Shared {
+    pub fn control_ready(&self) -> bool {
+        self.ctl.lock().unwrap().is_some()
+    }
+    pub fn send_control(&self, msg: Vec<u8>) {
+        if let Some(tx) = self.ctl.lock().unwrap().as_ref() {
+            let _ = tx.send(msg);
+        }
+    }
 }
 
 pub struct Session {
@@ -165,10 +178,11 @@ fn run(
 
     set_status(sh, "Menjalankan server di HP...");
     let extra = server_args(settings);
+    let control_arg = if settings.control { "control=true" } else { "control=false" };
     let classpath = format!("CLASSPATH={REMOTE_JAR}");
     let mut args: Vec<&str> = vec![
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server",
-        SERVER_VERSION, "tunnel_forward=true", "control=false", "cleanup=false",
+        SERVER_VERSION, "tunnel_forward=true", control_arg, "cleanup=false",
         "raw_stream=true", "video_codec_options=i-frame-interval=2",
     ];
     args.extend(extra.iter().map(|x| x.as_str()));
@@ -205,6 +219,7 @@ fn run(
     }
 
     let result = stream(port, settings, sh, stop, ctx, &log);
+    *sh.ctl.lock().unwrap() = None;
 
     let _ = child.kill();
     let _ = child.wait();
@@ -233,18 +248,21 @@ fn stream(
     let mut first: Vec<u8> = Vec::new();
     let mut sock: Option<TcpStream> = None;
     let mut audio_sock: Option<TcpStream> = None;
+    let mut control_sock: Option<TcpStream> = None;
     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
         // urutan server: socket video dulu, baru audio; server baru mulai kirim setelah keduanya tersambung
         if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
             let a = if settings.audio { TcpStream::connect(("127.0.0.1", port)).ok() } else { None };
+            let c = if settings.control { TcpStream::connect(("127.0.0.1", port)).ok() } else { None };
             let mut b = [0u8; 65536];
             match s.read(&mut b) {
                 Ok(n) if n > 0 => {
                     first.extend_from_slice(&b[..n]);
                     sock = Some(s);
                     audio_sock = a;
+                    control_sock = c;
                     break;
                 }
                 _ => {}
@@ -262,6 +280,26 @@ fn stream(
     let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
     if let Some(a) = audio_sock {
         audio::spawn(a, stop.clone(), sh.clone());
+    }
+    if let Some(c) = control_sock {
+        // penulis: pesan kendali dari UI; pembaca: buang pesan dari HP (mis. clipboard) supaya server tidak tersumbat
+        let _ = c.set_nodelay(true);
+        let (ctx_tx, ctx_rx) = mpsc::channel::<Vec<u8>>();
+        *sh.ctl.lock().unwrap() = Some(ctx_tx);
+        if let Ok(mut rd) = c.try_clone() {
+            std::thread::spawn(move || {
+                let mut b = [0u8; 4096];
+                while matches!(rd.read(&mut b), Ok(n) if n > 0) {}
+            });
+        }
+        std::thread::spawn(move || {
+            let mut w = c;
+            while let Ok(m) = ctx_rx.recv() {
+                if w.write_all(&m).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     // decoder di thread sendiri; pembaca jaringan tidak pernah menunggu decoder
@@ -284,7 +322,17 @@ fn stream(
     push(&first, &mut pend, false);
 
     let mut buf = vec![0u8; 128 * 1024];
+    let (mut last_check, mut warned) = (Instant::now(), false);
     while !stop.load(Ordering::Relaxed) {
+        // HP (mis. Xiaomi) menolak input dari ADB kalau "Debugging USB (Pengaturan keamanan)" belum aktif
+        if settings.control && !warned && last_check.elapsed() > Duration::from_millis(1000) {
+            last_check = Instant::now();
+            if log.lock().unwrap().contains("INJECT_EVENTS") {
+                warned = true;
+                *sh.audio_msg.lock().unwrap() =
+                    "HP menolak kendali dari PC. Aktifkan \"Debugging USB (Pengaturan keamanan)\" di Opsi pengembang.".to_string();
+            }
+        }
         match sock.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => push(&buf[..n], &mut pend, false),

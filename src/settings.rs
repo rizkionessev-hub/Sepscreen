@@ -41,6 +41,8 @@ pub struct Settings {
     pub fps: u32,
     pub bitrate_mbps: u32,
     pub audio: bool,
+    /// HP boleh dikendalikan dari PC (mouse, keyboard, scroll); mati = hanya melihat
+    pub control: bool,
     /// 0 = GPU (shader), 1 = CPU
     pub renderer: u8,
     /// 1 = start terakhir dengan API non-default belum sempat menggambar satu frame pun (pengaman crash)
@@ -66,6 +68,7 @@ impl Default for Settings {
             fps: 30,
             bitrate_mbps: 6,
             audio: true,
+            control: true,
             renderer: 0,
             boot_check: 0,
             hud_hide_capture: false,
@@ -116,6 +119,7 @@ impl Settings {
                     ("fps", v) => s.fps = v.parse().unwrap_or(s.fps),
                     ("bitrate_mbps", v) => s.bitrate_mbps = v.parse().unwrap_or(s.bitrate_mbps),
                     ("audio", v) => s.audio = v != "0",
+                    ("control", v) => s.control = v != "0",
                     ("renderer", v) => s.renderer = v.parse::<u8>().map(|c| c.min(API_GLES)).unwrap_or(s.renderer),
                     ("boot_check", v) => s.boot_check = if v == "1" { 1 } else { 0 },
                     ("hide_capture", v) => s.hud_hide_capture = v == "1",
@@ -135,11 +139,12 @@ impl Settings {
 
     pub fn save(&self) {
         let txt = format!(
-            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\nrenderer={}\nboot_check={}\nhide_capture={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
+            "max_size={}\nfps={}\nbitrate_mbps={}\naudio={}\ncontrol={}\nrenderer={}\nboot_check={}\nhide_capture={}\nhud_on={}\nhud_fps={}\nhud_ping={}\nhud_delay={}\nhud_render={}\nhud_graph={}\nhud_corner={}\n",
             self.max_size,
             self.fps,
             self.bitrate_mbps,
             self.audio as u8,
+            self.control as u8,
             self.renderer,
             self.boot_check,
             self.hud_hide_capture as u8,

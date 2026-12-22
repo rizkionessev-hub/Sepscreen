@@ -31,7 +31,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.9.5";
+pub const VERSION_TAG: &str = "v0.9.6";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
@@ -237,6 +237,9 @@ pub struct App {
     settings: Settings,
     last_dims: Option<(usize, usize)>,
     audio_seen: Option<f64>,
+    notice_last: String,
+    touch_down: bool,
+    last_touch: (i32, i32),
     show_pair: bool,
     pair_addr: String,
     pair_code: String,
@@ -338,6 +341,9 @@ impl App {
             settings: Settings::load(),
             last_dims: None,
             audio_seen: None,
+            notice_last: String::new(),
+            touch_down: false,
+            last_touch: (0, 0),
             show_pair: false,
             pair_addr: String::new(),
             pair_code: String::new(),
@@ -387,6 +393,8 @@ impl App {
         self.resized = false;
         self.last_dims = None;
         self.audio_seen = None;
+        self.notice_last.clear();
+        self.touch_down = false;
         // menu: ukuran fix, tidak bisa digedein
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(100.0, 100.0)));
@@ -592,6 +600,7 @@ impl App {
             }
             ui.add_space(2.0);
             ui.checkbox(&mut self.settings.audio, "Suara HP (Android 11+)");
+            ui.checkbox(&mut self.settings.control, "Kendalikan HP lewat PC");
             if self.settings != before {
                 self.settings.save();
             }
@@ -782,6 +791,131 @@ impl App {
         }
     }
 
+    /// Teruskan mouse/keyboard ke HP (seperti scrcpy): kiri = sentuh/geser, kanan = Back, tengah = Home, roda = scroll,
+    /// ketikan = teks, Enter/Backspace/Delete/Tab/panah = tombol. Ctrl+H Home, Ctrl+B Back, Ctrl+S Recent, Ctrl+N panel notifikasi
+    /// (Ctrl+Shift+N tutup), Ctrl+P Power.
+    fn send_input(&mut self, ctx: &egui::Context, rect: Rect, top: Rect, title_vis: bool, edge_hit: bool) {
+        use crate::control as c;
+        let Some(sess) = &self.session else { return };
+        let Some((fw, fh)) = self.last_dims else { return };
+        if fw == 0 || fh == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let sh = sess.shared.clone();
+        let (w16, h16) = (fw.min(65535) as u16, fh.min(65535) as u16);
+        let map = |p: egui::Pos2| -> (i32, i32) {
+            let x = ((p.x - rect.left()) / rect.width() * fw as f32).clamp(0.0, (fw - 1) as f32) as i32;
+            let y = ((p.y - rect.top()) / rect.height() * fh as f32).clamp(0.0, (fh - 1) as f32) as i32;
+            (x, y)
+        };
+        let blocked = self.show_hud_menu;
+        let usable = |p: egui::Pos2| rect.contains(p) && !(title_vis && top.contains(p)) && !edge_hit && !blocked;
+        let events = ctx.input(|i| i.events.clone());
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        for ev in events {
+            match ev {
+                egui::Event::PointerButton { pos, button, pressed, .. } => match button {
+                    egui::PointerButton::Primary => {
+                        if pressed {
+                            if usable(pos) {
+                                let (x, y) = map(pos);
+                                self.last_touch = (x, y);
+                                self.touch_down = true;
+                                sh.send_control(c::touch(c::ACTION_DOWN, x, y, w16, h16));
+                            }
+                        } else if self.touch_down {
+                            let (x, y) = map(pos);
+                            self.touch_down = false;
+                            sh.send_control(c::touch(c::ACTION_UP, x, y, w16, h16));
+                        }
+                    }
+                    egui::PointerButton::Secondary if pressed && usable(pos) => {
+                        sh.send_control(c::back_or_screen_on(c::ACTION_DOWN));
+                        sh.send_control(c::back_or_screen_on(c::ACTION_UP));
+                    }
+                    egui::PointerButton::Middle if pressed && usable(pos) => {
+                        sh.send_control(c::key(c::ACTION_DOWN, c::KEY_HOME, 0));
+                        sh.send_control(c::key(c::ACTION_UP, c::KEY_HOME, 0));
+                    }
+                    _ => {}
+                },
+                egui::Event::PointerMoved(pos) if self.touch_down => {
+                    let (x, y) = map(pos);
+                    if (x, y) != self.last_touch {
+                        self.last_touch = (x, y);
+                        sh.send_control(c::touch(c::ACTION_MOVE, x, y, w16, h16));
+                    }
+                }
+                egui::Event::PointerGone if self.touch_down => {
+                    self.touch_down = false;
+                    let (x, y) = self.last_touch;
+                    sh.send_control(c::touch(c::ACTION_UP, x, y, w16, h16));
+                }
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    if let Some(p) = hover.filter(|p| usable(*p)) {
+                        let k = match unit {
+                            egui::MouseWheelUnit::Line => 1.0,
+                            egui::MouseWheelUnit::Point => 1.0 / 40.0,
+                            egui::MouseWheelUnit::Page => 8.0,
+                        };
+                        let (x, y) = map(p);
+                        sh.send_control(c::scroll(x, y, w16, h16, delta.x * k, delta.y * k));
+                    }
+                }
+                egui::Event::Text(t) if !blocked => {
+                    if !ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command) {
+                        sh.send_control(c::text(&t));
+                    }
+                }
+                egui::Event::Key { key, pressed, repeat, modifiers, .. } if !blocked => {
+                    use egui::Key as K;
+                    if modifiers.ctrl || modifiers.command {
+                        if pressed && !repeat {
+                            match key {
+                                K::H => {
+                                    sh.send_control(c::key(c::ACTION_DOWN, c::KEY_HOME, 0));
+                                    sh.send_control(c::key(c::ACTION_UP, c::KEY_HOME, 0));
+                                }
+                                K::B => {
+                                    sh.send_control(c::back_or_screen_on(c::ACTION_DOWN));
+                                    sh.send_control(c::back_or_screen_on(c::ACTION_UP));
+                                }
+                                K::S => {
+                                    sh.send_control(c::key(c::ACTION_DOWN, c::KEY_APP_SWITCH, 0));
+                                    sh.send_control(c::key(c::ACTION_UP, c::KEY_APP_SWITCH, 0));
+                                }
+                                K::P => {
+                                    sh.send_control(c::key(c::ACTION_DOWN, c::KEY_POWER, 0));
+                                    sh.send_control(c::key(c::ACTION_UP, c::KEY_POWER, 0));
+                                }
+                                K::N => sh.send_control(c::simple(if modifiers.shift { 7 } else { 5 })),
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                    let code = match key {
+                        K::Enter => 66,
+                        K::Backspace => 67,
+                        K::Delete => 112,
+                        K::Tab => 61,
+                        K::ArrowUp => 19,
+                        K::ArrowDown => 20,
+                        K::ArrowLeft => 21,
+                        K::ArrowRight => 22,
+                        K::Home => 122,
+                        K::End => 123,
+                        K::PageUp => 92,
+                        K::PageDown => 93,
+                        _ => continue,
+                    };
+                    sh.send_control(c::key(if pressed { c::ACTION_DOWN } else { c::ACTION_UP }, code, if repeat { 1 } else { 0 }));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn viewer(&mut self, ctx: &egui::Context) {
         if let Some(sess) = &self.session {
             if let Some(f) = sess.shared.frame.lock().unwrap().take() {
@@ -832,6 +966,11 @@ impl App {
         }
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut act = Tb::None;
+        let control_on = self.session.as_ref().is_some_and(|s| s.shared.control_ready());
+        let mut vrect: Option<Rect> = None;
+        let mut edge_hit = false;
+        let mut title_vis = false;
+        let mut top_rect = Rect::NOTHING;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(ctx, |ui| {
             let avail = ui.max_rect();
             let ts = if self.gpu_frame {
@@ -842,6 +981,7 @@ impl App {
             if let Some(ts) = ts {
                 let k = (avail.width() / ts.x).min(avail.height() / ts.y);
                 let rect = egui::Rect::from_center_size(avail.center(), ts * k);
+                vrect = Some(rect);
                 if self.gpu_frame {
                     if let Some(r) = self.yuv.clone() {
                         let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
@@ -870,7 +1010,11 @@ impl App {
                 let msg = sess.shared.audio_msg.lock().unwrap().clone();
                 if !msg.is_empty() {
                     let now = ui.ctx().input(|i| i.time);
-                    let t0 = *self.audio_seen.get_or_insert(now);
+                    if msg != self.notice_last {
+                        self.notice_last = msg.clone();
+                        self.audio_seen = Some(now);
+                    }
+                    let t0 = self.audio_seen.unwrap_or(now);
                     if now - t0 < 7.0 {
                         ui.painter().text(
                             avail.left_bottom() + Vec2::new(8.0, -8.0),
@@ -884,7 +1028,10 @@ impl App {
                 }
             }
             // seret layar HP untuk memindah jendela; tepi bawah/kiri/kanan untuk mengubah ukuran
-            if edge_resize(ui, avail).is_none() {
+            // (saat HP dikendalikan dari PC, seret = geser layar HP; pindah jendela lewat titlebar di tepi atas)
+            let edge = edge_resize(ui, avail);
+            edge_hit = edge.is_some();
+            if edge.is_none() && !control_on {
                 let body = ui.interact(avail, egui::Id::new("body_drag"), egui::Sense::drag());
                 if body.drag_started_by(egui::PointerButton::Primary) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -893,11 +1040,16 @@ impl App {
             // titlebar mini hanya muncul saat mouse di atas (supaya bersih di OBS)
             let top = Rect::from_min_size(avail.min, Vec2::new(avail.width(), TITLE_H));
             let hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| top.contains(p));
-            if hover || self.show_hud_menu {
+            top_rect = top;
+            title_vis = hover || self.show_hud_menu;
+            if title_vis {
                 ui.painter().rect_filled(top, 0.0, Color32::from_black_alpha(165));
                 act = titlebar(ui, top, false);
             }
         });
+        if let (true, Some(r)) = (control_on, vrect) {
+            self.send_input(ctx, r, top_rect, title_vis, edge_hit);
+        }
         self.handle_titlebar(ctx, act);
         if esc {
             if self.show_hud_menu {
