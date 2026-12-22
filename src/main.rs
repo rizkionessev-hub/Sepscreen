@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod glass;
 mod hud;
+mod log;
 mod overlay;
 mod settings;
 mod stream;
@@ -25,7 +26,8 @@ mod win {
     pub fn clear_gpu_preference() {}
 }
 
-/// Opsi jendela; `api` memilih backend grafis: OpenGL (glow) atau wgpu (Direct3D 12 / Vulkan).
+/// Opsi jendela; `api` memilih backend grafis: wgpu (Direct3D 12 / Vulkan) atau OpenGL lewat glow
+/// (OpenGL, OpenGL ES, dan Direct3D 11 lewat ANGLE; jenis konteksnya dipilih lewat variabel SEPSCREEN_GL_API).
 fn native_options(api: u8) -> eframe::NativeOptions {
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
     let mut o = eframe::NativeOptions {
@@ -52,25 +54,87 @@ fn native_options(api: u8) -> eframe::NativeOptions {
     o
 }
 
+/// Urutan API yang dicoba. Otomatis: OpenGL dulu, lalu yang lain sampai ada yang bisa jalan. Software memakai OpenGL untuk UI.
+fn plan(api: u8) -> Vec<u8> {
+    use settings::*;
+    let mut v = match api {
+        API_AUTO => {
+            let mut v = vec![API_GL, API_GLES, API_D3D12, API_VULKAN];
+            if cfg!(windows) && angle_present() {
+                v.push(API_D3D11);
+            }
+            v
+        }
+        API_SOFT => vec![API_GL],
+        x => vec![x],
+    };
+    if !v.contains(&API_GL) {
+        v.push(API_GL); // cadangan terakhir
+    }
+    v
+}
+
+fn set_gl_env(api: u8) {
+    match api {
+        settings::API_D3D11 => std::env::set_var("SEPSCREEN_GL_API", "d3d11"),
+        settings::API_GLES => std::env::set_var("SEPSCREEN_GL_API", "gles"),
+        _ => std::env::remove_var("SEPSCREEN_GL_API"),
+    }
+}
+
 fn main() -> eframe::Result {
+    use settings::*;
     // versi lama memaksa GPU performa tinggi lewat registry Windows; cabut supaya OBS bisa menangkap jendela ini
     win::clear_gpu_preference();
-    let api = settings::Settings::load().renderer;
-    let res = eframe::run_native(app::MAIN_TITLE, native_options(api), Box::new(|cc| Ok(Box::new(app::App::new(cc)))));
-    match res {
-        // backend wgpu yang dipilih gagal dimulai (driver/GPU tidak mendukung): kembali ke OpenGL dan beri tahu pengguna
-        Err(e) if api == settings::API_D3D12 || api == settings::API_VULKAN => {
-            let name = if api == settings::API_D3D12 { "Direct3D 12" } else { "Vulkan" };
-            let mut s = settings::Settings::load();
-            s.renderer = settings::API_GL;
-            s.save();
-            app::set_startup_notice(format!("{name} gagal dimulai ({e}). Kembali ke OpenGL."));
-            eframe::run_native(
-                app::MAIN_TITLE,
-                native_options(settings::API_GL),
-                Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-            )
-        }
-        other => other,
+    log::rotate();
+    log::sys(&format!("SepScreen {} mulai", app::VERSION_TAG));
+
+    let mut s = Settings::load();
+    let mut notice = String::new();
+    // pengaman: start terakhir dengan API non-default tidak pernah sempat menggambar satu frame (crash/hang) -> kembali ke OpenGL
+    if s.boot_check == 1 && matches!(s.renderer, API_D3D11 | API_D3D12 | API_VULKAN | API_GLES) {
+        notice = format!("{} gagal dimulai pada percobaan sebelumnya. Kembali ke OpenGL.", api_name(s.renderer));
+        log::sys(&notice);
+        s.renderer = API_GL;
     }
+    if s.renderer == API_D3D11 && !(cfg!(windows) && angle_present()) {
+        notice = "Direct3D 11 butuh libEGL.dll dan libGLESv2.dll (ANGLE) di folder SepScreen. Kembali ke OpenGL.".into();
+        log::sys(&notice);
+        s.renderer = API_GL;
+    }
+    s.boot_check = if matches!(s.renderer, API_D3D11 | API_D3D12 | API_VULKAN | API_GLES) { 1 } else { 0 };
+    s.save();
+
+    let chosen = s.renderer;
+    let mut last: Option<eframe::Result> = None;
+    for api in plan(chosen) {
+        set_gl_env(api);
+        if !notice.is_empty() {
+            app::set_startup_notice(notice.clone());
+        }
+        log::sys(&format!("Mencoba API grafis: {}", api_name(api)));
+        match eframe::run_native(app::MAIN_TITLE, native_options(api), Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+            Ok(()) => {
+                last = Some(Ok(()));
+                break;
+            }
+            Err(e) => {
+                log::sys(&format!("{} gagal dimulai: {e}", api_name(api)));
+                notice = format!("{} gagal dimulai ({e}). Dicoba API lain.", api_name(api));
+                if chosen != API_AUTO && api != API_GL {
+                    // pilihan tetap yang gagal: ingat OpenGL supaya start berikutnya langsung normal
+                    let mut c = Settings::load();
+                    c.renderer = API_GL;
+                    c.boot_check = 0;
+                    c.save();
+                    notice = format!("{} gagal dimulai ({e}). Kembali ke OpenGL.", api_name(api));
+                }
+                last = Some(Err(e));
+            }
+        }
+    }
+    // tutup semua yang dibuka SepScreen: server ADB (adb.exe) ikut dimatikan
+    adb::shutdown();
+    log::sys("SepScreen ditutup.");
+    last.unwrap_or(Ok(()))
 }

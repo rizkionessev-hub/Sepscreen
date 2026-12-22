@@ -140,6 +140,13 @@ fn run(
     stop: &Arc<AtomicBool>,
     ctx: &eframe::egui::Context,
 ) -> Result<(), String> {
+    crate::log::sys(&format!(
+        "Memulai sesi mirroring: {serial} | {} @ {} Mbps, {} fps | adb: {}",
+        crate::settings::size_label(settings.max_size),
+        settings.bitrate_mbps,
+        settings.fps,
+        adb::adb_path().display()
+    ));
     set_status(sh, "Mengirim server ke HP...");
     let local_jar = std::env::temp_dir().join("sepscreen-server.jar");
     std::fs::write(&local_jar, SERVER_JAR).map_err(|e| format!("Gagal menulis file sementara: {e}"))?;
@@ -202,6 +209,7 @@ fn run(
     let _ = child.kill();
     let _ = child.wait();
     let _ = adb::run(&["-s", serial, "forward", "--remove", &fwd]);
+    crate::log::sys(&format!("Sesi mirroring selesai: {serial}"));
     result
 }
 

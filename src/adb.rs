@@ -105,3 +105,13 @@ pub fn connect_wifi() -> Result<usize, String> {
 pub fn pair(addr: &str, code: &str) -> Result<String, String> {
     run(&["pair", addr.trim(), code.trim()]).map(|s| s.trim().to_string())
 }
+
+/// Tutup server ADB (adb.exe di latar belakang) saat SepScreen keluar, dan catat di sepscreen.log.
+pub fn shutdown() {
+    crate::log::sys("Menutup ADB (adb kill-server)...");
+    match run(&["kill-server"]) {
+        Ok(out) if out.trim().is_empty() => crate::log::sys("ADB ditutup."),
+        Ok(out) => crate::log::sys(&format!("ADB ditutup. ({})", out.trim().replace('\n', " "))),
+        Err(e) => crate::log::sys(&format!("ADB tidak bisa ditutup: {e}")),
+    }
+}

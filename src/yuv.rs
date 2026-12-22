@@ -200,9 +200,18 @@ void main() {
 unsafe fn build(gl: &glow::Context, vert: &str, frag: &str) -> Result<glow::Program, String> {
     let prog = gl.create_program()?;
     let mut shaders = Vec::new();
-    for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
+    // OpenGL ES (termasuk ANGLE / Direct3D 11): sintaks sama, hanya header versi dan presisi yang beda
+    let es = gl.version().is_embedded;
+    let fix = |s: &str| {
+        if es {
+            s.replacen("#version 140", "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;", 1)
+        } else {
+            s.to_string()
+        }
+    };
+    for (kind, src) in [(glow::VERTEX_SHADER, fix(vert)), (glow::FRAGMENT_SHADER, fix(frag))] {
         let sh = gl.create_shader(kind)?;
-        gl.shader_source(sh, src);
+        gl.shader_source(sh, &src);
         gl.compile_shader(sh);
         if !gl.get_shader_compile_status(sh) {
             return Err(gl.get_shader_info_log(sh));

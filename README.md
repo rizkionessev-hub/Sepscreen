@@ -98,3 +98,13 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   memakai nama kelas jendela `SDL_app` (ada di daftar OBS untuk otomatis memakai Windows Graphics Capture). Perubahannya satu blok
   kecil di `vendor/egui-winit/src/lib.rs` (cari "SepScreen"). Butuh Windows 10 versi 1903 ke atas; di versi lebih lama OBS tetap BitBlt.
   Kalau sumber Window Capture lama di OBS masih kosong, pilih ulang jendela `[sepscreen.exe]: SepScreen` di dropdown Window.
+
+- v0.9.5:
+  - **Pilihan API grafis lengkap**: Otomatis, Direct3D 11, Direct3D 12, Vulkan, OpenGL, OpenGL ES, Software.
+    Direct3D 11 berjalan lewat ANGLE (OpenGL ES di atas Direct3D 11) dan butuh `libEGL.dll` + `libGLESv2.dll` di folder yang sama
+    dengan `sepscreen.exe` (workflow GitHub Actions mengunduhnya dari rilis Electron; ANGLE berlisensi BSD-3). Tanpa dua DLL itu pilihannya abu-abu.
+    OpenGL ES memakai profil ES dari driver GPU (WGL). Jalur video GPU otomatis memakai shader versi ES di dua mode ini.
+    Pengaman: kalau API yang dipilih gagal dimulai atau crash sebelum menggambar satu frame, SepScreen kembali ke OpenGL dan memberi tahu di menu.
+    Detail teknis: `vendor/eframe/src/native/glow_integration.rs` (cari "SepScreen") memilih jenis konteks lewat variabel `SEPSCREEN_GL_API`.
+  - **ADB ikut ditutup saat SepScreen ditutup** (`adb kill-server`). Aktivitas penting dicatat di `sepscreen.log` (sebelah exe):
+    mulai/tutup aplikasi, API grafis yang aktif, sesi mirroring, dan penutupan ADB.

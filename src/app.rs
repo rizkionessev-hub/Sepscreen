@@ -14,11 +14,11 @@ use crate::win;
 use crate::glass::{
     self, backdrop, connect_button, glass_card, BtnMode, glass_shape, ACCENT, ACCENT_HI, ACCENT_LO, BG_DARK, CARD, ERR, LINE, MUTED, TEXT,
 };
-static STARTUP_NOTICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static STARTUP_NOTICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Pesan untuk menu saat start (mis. backend grafis gagal dan kembali ke OpenGL).
 pub fn set_startup_notice(msg: String) {
-    let _ = STARTUP_NOTICE.set(msg);
+    *STARTUP_NOTICE.lock().unwrap() = msg;
 }
 
 /// Jalankan ulang SepScreen (dipakai saat pindah backend grafis: backend hanya bisa dipilih saat start).
@@ -31,7 +31,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.9.4";
+pub const VERSION_TAG: &str = "v0.9.5";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 
@@ -262,6 +262,7 @@ pub struct App {
     wslot: Option<crate::wvideo::Slot>,
     /// backend yang sedang berjalan: settings::API_GL / API_D3D12 / API_VULKAN
     running_api: u8,
+    boot_confirmed: bool,
 }
 
 impl App {
@@ -279,6 +280,18 @@ impl App {
             let info = rs.adapter.get_info();
             running_api = if info.backend == eframe::wgpu::Backend::Vulkan { settings::API_VULKAN } else { settings::API_D3D12 };
             wgpu_name = Some(hud::clean_gpu(&info.name));
+        }
+        if let Some(gl) = cc.gl.as_ref() {
+            use eframe::glow::HasContext;
+            let (ver, rend) = unsafe { (gl.get_parameter_string(eframe::glow::VERSION), gl.get_parameter_string(eframe::glow::RENDERER)) };
+            running_api = if rend.contains("ANGLE") {
+                settings::API_D3D11
+            } else if ver.starts_with("OpenGL ES") {
+                settings::API_GLES
+            } else {
+                settings::API_GL
+            };
+            crate::log::sys(&format!("Grafis OpenGL aktif: {ver} | {rend}"));
         }
         let gpu = wgpu_name.unwrap_or_else(|| {
             cc.gl
@@ -320,7 +333,7 @@ impl App {
             selected: None,
             session: None,
             tex: None,
-            status: STARTUP_NOTICE.get().cloned().unwrap_or_default(),
+            status: STARTUP_NOTICE.lock().unwrap().clone(),
             job: None,
             settings: Settings::load(),
             last_dims: None,
@@ -348,6 +361,7 @@ impl App {
             gpu_frame: false,
             wslot,
             running_api,
+            boot_confirmed: false,
         }
     }
 
@@ -523,11 +537,20 @@ impl App {
             });
             // baris 2: API grafis (seperti pengaturan game)
             let gpu_n = self.gpu.clone();
-            let apis: [(u8, String, bool); 4] = [
-                (settings::API_GL, format!("OpenGL ({gpu_n})"), true),
-                (settings::API_D3D12, format!("Direct3D 12 ({gpu_n})"), cfg!(windows)),
-                (settings::API_VULKAN, format!("Vulkan ({gpu_n})"), cfg!(any(windows, target_os = "linux"))),
-                (settings::API_SOFT, format!("Software ({})", self.cpu), true),
+            let angle_ok = cfg!(windows) && settings::angle_present();
+            let apis: [(u8, String, bool, &str); 7] = [
+                (settings::API_AUTO, "Otomatis (pilih yang bisa jalan)".to_string(), true, ""),
+                (
+                    settings::API_D3D11,
+                    format!("Direct3D 11 ({gpu_n}, ANGLE)"),
+                    angle_ok,
+                    "Butuh libEGL.dll dan libGLESv2.dll (ANGLE) di folder yang sama dengan sepscreen.exe. Versi dari GitHub Actions sudah menyertakannya. Hanya di Windows.",
+                ),
+                (settings::API_D3D12, format!("Direct3D 12 ({gpu_n})"), cfg!(windows), "Hanya tersedia di Windows."),
+                (settings::API_VULKAN, format!("Vulkan ({gpu_n})"), cfg!(any(windows, target_os = "linux")), "Hanya tersedia di Windows dan Linux."),
+                (settings::API_GL, format!("OpenGL ({gpu_n})"), true, ""),
+                (settings::API_GLES, format!("OpenGL ES ({gpu_n})"), true, ""),
+                (settings::API_SOFT, format!("Software ({})", self.cpu), true, ""),
             ];
             let r_w = aw.floor();
             // teks yang terlalu panjang mendorong combo keluar kartu: potong sesuai lebar yang tersedia
@@ -541,27 +564,22 @@ impl App {
                     .wrap_mode(egui::TextWrapMode::Truncate)
                     .selected_text(clip(&shown, max_chars))
                     .show_ui(ui, |ui| {
-                        for (id, label, ok) in &apis {
+                        for (id, label, ok, why) in &apis {
                             let r = ui.add_enabled(*ok, egui::SelectableLabel::new(self.settings.renderer == *id, label.as_str()));
                             if r.clicked() {
                                 self.settings.renderer = *id;
                             }
                             if !*ok {
-                                r.on_disabled_hover_text("Hanya tersedia di Windows.");
+                                r.on_disabled_hover_text(*why);
                             }
-                        }
-                        ui.separator();
-                        for label in ["Direct3D 11 (tidak didukung)", "OpenGL ES (tidak didukung)"] {
-                            ui.add_enabled(false, egui::SelectableLabel::new(false, label))
-                                .on_disabled_hover_text("Kerangka UI (egui) tidak punya backend ini. Yang tersedia: OpenGL, Direct3D 12, Vulkan, dan Software.");
                         }
                     })
                     .response
-                    .on_hover_text("API grafis untuk menggambar. Pindah antara OpenGL / Direct3D 12 / Vulkan perlu restart (ada tombol Restart). Software = konversi warna oleh prosesor.");
+                    .on_hover_text("API grafis untuk menggambar: Otomatis, Direct3D 11 (lewat ANGLE), Direct3D 12, Vulkan, OpenGL, OpenGL ES, atau Software. Pindah API perlu restart (ada tombol Restart). Kalau API yang dipilih gagal dimulai, SepScreen kembali ke OpenGL. Software = konversi warna oleh prosesor.");
             });
             // pindah backend (OpenGL <-> Direct3D 12 <-> Vulkan) hanya bisa saat start
             let want = self.settings.renderer;
-            if want != settings::API_SOFT && want != self.running_api {
+            if want != settings::API_SOFT && want != settings::API_AUTO && want != self.running_api {
                 let name = apis.iter().find(|a| a.0 == want).map(|a| a.1.clone()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Perlu restart untuk memakai API ini.").small().color(MUTED));
@@ -714,6 +732,8 @@ impl App {
             self.cpu.clone()
         } else if self.wslot.is_some() {
             format!("{} ({})", self.gpu, if self.running_api == settings::API_VULKAN { "Vulkan" } else { "Direct3D 12" })
+        } else if self.running_api == settings::API_D3D11 || self.running_api == settings::API_GLES {
+            format!("{} ({})", self.gpu, settings::api_name(self.running_api))
         } else {
             self.gpu.clone()
         };
@@ -892,6 +912,11 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.boot_confirmed {
+            // API grafis ini sudah menggambar satu frame: aman, hapus pengaman crash
+            self.boot_confirmed = true;
+            Settings::clear_boot_check();
+        }
         self.poll_job();
 
         // Tombol X saat tersambung: jangan keluar, kembali ke jendela awal
