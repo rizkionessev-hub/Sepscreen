@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,7 @@ pub struct Shared {
     pub ping_us: AtomicU32,
     /// jalur kirim pesan kendali ke HP (ada hanya kalau kendali dinyalakan dan sudah tersambung)
     pub ctl: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    pub audio_got: AtomicBool,
 }
 
 impl Shared {
@@ -126,9 +128,40 @@ impl Session {
         }
         let (sh, st) = (shared.clone(), stop.clone());
         std::thread::spawn(move || {
-            if let Err(e) = run(&serial, &settings, &sh, &st, &ctx) {
-                if !st.load(Ordering::Relaxed) {
-                    *sh.error.lock().unwrap() = Some(e);
+            let wifi = is_wifi(&serial);
+            let mut attempt = 0u32;
+            loop {
+                let t_start = Instant::now();
+                match run(&serial, &settings, &sh, &st, &ctx) {
+                    Ok(()) => break,
+                    Err(e) => {
+                        if st.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        // WiFi putus di tengah jalan: sambung ulang otomatis (maks 5 kali) kalau sebelumnya sudah sempat tampil
+                        if t_start.elapsed() > Duration::from_secs(20) {
+                            attempt = 0;
+                        }
+                        if wifi && attempt < 5 && sh.got_video.load(Ordering::Relaxed) {
+                            attempt += 1;
+                            crate::log::sys(&format!("Koneksi WiFi terputus ({e}); sambung ulang {attempt}/5"));
+                            *sh.audio_msg.lock().unwrap() = format!("Koneksi WiFi terputus, menyambung ulang ({attempt}/5)...");
+                            ctx.request_repaint();
+                            for _ in 0..(10 * attempt.min(4)) {
+                                if st.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            if st.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            reconnect_wifi(&serial);
+                            continue;
+                        }
+                        *sh.error.lock().unwrap() = Some(e);
+                        break;
+                    }
                 }
             }
             sh.finished.store(true, Ordering::Relaxed);
@@ -139,6 +172,19 @@ impl Session {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Serial berbentuk ip:port atau nama mDNS = sambungan WiFi (debugging nirkabel); selain itu USB.
+fn is_wifi(serial: &str) -> bool {
+    serial.contains(':') || serial.contains("_adb-tls")
+}
+
+fn reconnect_wifi(serial: &str) {
+    if serial.parse::<SocketAddr>().is_ok() {
+        let _ = adb::run(&["connect", serial]);
+    } else {
+        let _ = adb::connect_wifi();
     }
 }
 
@@ -177,13 +223,24 @@ fn run(
     adb::run(&["-s", serial, "forward", &fwd, "localabstract:scrcpy"])?;
 
     set_status(sh, "Menjalankan server di HP...");
+    let wifi = is_wifi(serial);
+    if wifi {
+        // best-effort: minta WiFi HP tidak masuk mode hemat daya selama mirroring (mengurangi lonjakan latensi).
+        // Tidak semua HP/Android mendukung; hasilnya dicatat di sepscreen.log dan kegagalan diabaikan.
+        for c in ["force-low-latency-mode", "force-hi-perf-mode"] {
+            let out = adb::run(&["-s", serial, "shell", "cmd", "wifi", c, "enabled"]).unwrap_or_default();
+            crate::log::sys(&format!("WiFi HP {c}: {}", out.trim().lines().next().unwrap_or("ok")));
+        }
+    }
     let extra = server_args(settings);
     let control_arg = if settings.control { "control=true" } else { "control=false" };
+    // frame kunci jarang (WiFi) = lonjakan ukuran paket lebih jarang; USB tidak masalah
+    let iframe_arg = if wifi { "video_codec_options=i-frame-interval=4" } else { "video_codec_options=i-frame-interval=2" };
     let classpath = format!("CLASSPATH={REMOTE_JAR}");
     let mut args: Vec<&str> = vec![
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server",
         SERVER_VERSION, "tunnel_forward=true", control_arg, "cleanup=false",
-        "raw_stream=true", "video_codec_options=i-frame-interval=2",
+        iframe_arg,
     ];
     args.extend(extra.iter().map(|x| x.as_str()));
     let mut child: Child = adb::command(&args)
@@ -218,12 +275,17 @@ fn run(
         });
     }
 
-    let result = stream(port, settings, sh, stop, ctx, &log);
+    let result = stream(port, settings, wifi, sh, stop, ctx, &log);
     *sh.ctl.lock().unwrap() = None;
 
     let _ = child.kill();
     let _ = child.wait();
     let _ = adb::run(&["-s", serial, "forward", "--remove", &fwd]);
+    if wifi {
+        for c in ["force-low-latency-mode", "force-hi-perf-mode"] {
+            let _ = adb::run(&["-s", serial, "shell", "cmd", "wifi", c, "disabled"]);
+        }
+    }
     crate::log::sys(&format!("Sesi mirroring selesai: {serial}"));
     result
 }
@@ -234,9 +296,66 @@ fn last_log(log: &Arc<Mutex<String>>) -> String {
     t.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" | ")
 }
 
+/// Hasil pembacaan satu "bingkai" dari soket scrcpy.
+pub enum Item {
+    /// ukuran video berubah (awal sesi atau HP diputar)
+    Session(u32, u32),
+    Packet { pts: u64, key: bool, config: bool, data: Vec<u8> },
+}
+
+pub enum Rd {
+    Eof,
+    Stop,
+    Io,
+}
+
+/// Baca tepat `buf.len()` byte; `idle` dipanggil tiap kali soket kehabisan data sementara (timeout).
+pub fn read_full<R: Read>(r: &mut R, buf: &mut [u8], stop: &AtomicBool, idle: &mut dyn FnMut()) -> Result<(), Rd> {
+    let mut off = 0;
+    while off < buf.len() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Rd::Stop);
+        }
+        match r.read(&mut buf[off..]) {
+            Ok(0) => return Err(Rd::Eof),
+            Ok(n) => off += n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => idle(),
+            Err(_) => return Err(Rd::Io),
+        }
+    }
+    Ok(())
+}
+
+/// Format scrcpy v5.1: header 12 byte. Bit tertinggi menyala = paket sesi [flags][lebar][tinggi];
+/// kalau tidak = [pts 61 bit + bit 62 config + bit 61 keyframe][ukuran 4 byte] diikuti data.
+pub fn read_item<R: Read>(r: &mut R, stop: &AtomicBool, idle: &mut dyn FnMut()) -> Result<Item, Rd> {
+    let mut h = [0u8; 12];
+    read_full(r, &mut h, stop, idle)?;
+    if h[0] & 0x80 != 0 {
+        return Ok(Item::Session(u32::from_be_bytes([h[4], h[5], h[6], h[7]]), u32::from_be_bytes([h[8], h[9], h[10], h[11]])));
+    }
+    let pf = u64::from_be_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]);
+    let size = u32::from_be_bytes([h[8], h[9], h[10], h[11]]) as usize;
+    if size > 32 * 1024 * 1024 {
+        return Err(Rd::Io);
+    }
+    let mut data = vec![0u8; size];
+    read_full(r, &mut data, stop, idle)?;
+    Ok(Item::Packet { pts: pf & ((1u64 << 61) - 1), key: pf & (1 << 61) != 0, config: pf & (1 << 62) != 0, data })
+}
+
+struct Pkt {
+    arrived: Instant,
+    pts_us: u64,
+    key: bool,
+    config: bool,
+    data: Vec<u8>,
+}
+
 fn stream(
     port: u16,
     settings: &Settings,
+    wifi: bool,
     sh: &Arc<Shared>,
     stop: &Arc<AtomicBool>,
     ctx: &eframe::egui::Context,
@@ -245,27 +364,23 @@ fn stream(
     // sambung ke port forward; server butuh beberapa detik untuk siap
     set_status(sh, "Menunggu video dari HP...");
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut first: Vec<u8> = Vec::new();
     let mut sock: Option<TcpStream> = None;
     let mut audio_sock: Option<TcpStream> = None;
     let mut control_sock: Option<TcpStream> = None;
     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-        // urutan server: socket video dulu, baru audio; server baru mulai kirim setelah keduanya tersambung
+        // urutan server: socket video dulu, lalu audio, lalu kendali; server baru mulai kirim setelah semuanya tersambung
         if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
             let a = if settings.audio { TcpStream::connect(("127.0.0.1", port)).ok() } else { None };
             let c = if settings.control { TcpStream::connect(("127.0.0.1", port)).ok() } else { None };
-            let mut b = [0u8; 65536];
-            match s.read(&mut b) {
-                Ok(n) if n > 0 => {
-                    first.extend_from_slice(&b[..n]);
-                    sock = Some(s);
-                    audio_sock = a;
-                    control_sock = c;
-                    break;
-                }
-                _ => {}
+            // byte pertama = "dummy byte": tanda server benar-benar menerima sambungan
+            let mut b = [0u8; 1];
+            if matches!(s.read(&mut b), Ok(1)) {
+                sock = Some(s);
+                audio_sock = a;
+                control_sock = c;
+                break;
             }
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -277,7 +392,23 @@ fn stream(
         let l = last_log(log);
         if l.is_empty() { "Server di HP tidak merespon.".to_string() } else { format!("Server HP gagal: {l}") }
     })?;
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+
+    // nama perangkat (64 byte) + id codec (4 byte)
+    let mut meta = [0u8; 68];
+    let mut no_idle = || {};
+    if read_full(&mut sock, &mut meta, stop, &mut no_idle).is_err() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        return Err(format!("Koneksi ke HP terputus saat memulai. {}", last_log(log)));
+    }
+    let name_end = meta[..64].iter().position(|b| *b == 0).unwrap_or(64);
+    crate::log::sys(&format!("Terhubung ke HP: {}", String::from_utf8_lossy(&meta[..name_end])));
+    if &meta[64..68] != b"h264" {
+        return Err(format!("Codec video dari HP tidak dikenal ({:02x?}). {}", &meta[64..68], last_log(log)));
+    }
+    sh.audio_msg.lock().unwrap().clear();
     if let Some(a) = audio_sock {
         audio::spawn(a, stop.clone(), sh.clone());
     }
@@ -303,27 +434,17 @@ fn stream(
     }
 
     // decoder di thread sendiri; pembaca jaringan tidak pernah menunggu decoder
-    let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
+    let (tx, rx) = mpsc::channel::<Pkt>();
     let backlog = Arc::new(AtomicUsize::new(0));
     {
         let (sh, ctx, backlog) = (sh.clone(), ctx.clone(), backlog.clone());
         let gpu = settings.renderer == 0;
-        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu));
+        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu, wifi));
     }
 
-    let mut pend: Vec<u8> = Vec::new();
-    let push = |data: &[u8], pend: &mut Vec<u8>, flush: bool| {
-        pend.extend_from_slice(data);
-        split_nals(pend, flush, |nal| {
-            backlog.fetch_add(1, Ordering::Relaxed);
-            let _ = tx.send((Instant::now(), nal));
-        });
-    };
-    push(&first, &mut pend, false);
-
-    let mut buf = vec![0u8; 128 * 1024];
     let (mut last_check, mut warned) = (Instant::now(), false);
-    while !stop.load(Ordering::Relaxed) {
+    let mut no_idle = || {};
+    loop {
         // HP (mis. Xiaomi) menolak input dari ADB kalau "Debugging USB (Pengaturan keamanan)" belum aktif
         if settings.control && !warned && last_check.elapsed() > Duration::from_millis(1000) {
             last_check = Instant::now();
@@ -333,15 +454,13 @@ fn stream(
                     "HP menolak kendali dari PC. Aktifkan \"Debugging USB (Pengaturan keamanan)\" di Opsi pengembang.".to_string();
             }
         }
-        match sock.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => push(&buf[..n], &mut pend, false),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                // jeda singkat: anggap paket terakhir sudah lengkap supaya frame tidak tertahan
-                if pend.len() > 4 {
-                    push(&[], &mut pend, true);
-                }
+        match read_item(&mut sock, stop, &mut no_idle) {
+            Ok(Item::Session(w, h)) => crate::log::sys(&format!("Ukuran video dari HP: {w}x{h}")),
+            Ok(Item::Packet { pts, key, config, data }) => {
+                backlog.fetch_add(1, Ordering::Relaxed);
+                let _ = tx.send(Pkt { arrived: Instant::now(), pts_us: pts, key, config, data });
             }
+            Err(Rd::Stop) => return Ok(()),
             Err(_) => break,
         }
     }
@@ -393,41 +512,86 @@ fn split_nals(pend: &mut Vec<u8>, flush: bool, mut emit: impl FnMut(Vec<u8>)) {
     }
 }
 
-fn nal_type(nal: &[u8]) -> u8 {
-    let off = if nal.len() > 3 && nal[2] == 1 { 3 } else { 4 };
-    nal.get(off).map(|b| b & 0x1f).unwrap_or(0)
+fn publish(sh: &Shared, ctx: &eframe::egui::Context, frame: Frame, arrived: Instant) {
+    {
+        let mut slot = sh.frame.lock().unwrap();
+        if slot.is_some() {
+            sh.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        *slot = Some(frame);
+    }
+    let us = arrived.elapsed().as_micros().min(u32::MAX as u128 - 1) as u32;
+    let old = sh.delay_us.load(Ordering::Relaxed);
+    sh.delay_us.store(if old == 0 { us } else { (old * 7 + us) / 8 }, Ordering::Relaxed);
+    sh.frames.fetch_add(1, Ordering::Relaxed);
+    sh.got_video.store(true, Ordering::Relaxed);
+    ctx.request_repaint();
 }
 
+/// Decode H.264. Di WiFi, frame ditahan sebentar lalu ditampilkan dengan irama tetap sesuai cap waktu dari HP
+/// (penyangga jitter): paket yang datang bergerombol karena jaringan tidak lagi membuat gerakan terlihat loncat-loncat.
 fn decode_loop(
-    rx: mpsc::Receiver<(Instant, Vec<u8>)>,
+    rx: mpsc::Receiver<Pkt>,
     sh: Arc<Shared>,
     ctx: eframe::egui::Context,
     backlog: Arc<AtomicUsize>,
     gpu: bool,
+    jitter_buffer: bool,
 ) {
     let Ok(mut dec) = Decoder::new() else {
         *sh.error.lock().unwrap() = Some("Gagal membuat decoder H.264.".into());
         return;
     };
     let mut skipping = false;
-    while let Ok((arrived, nal)) = rx.recv() {
+    let t0 = Instant::now();
+    let mut queue: VecDeque<(Instant, Instant, Frame)> = VecDeque::new(); // (waktu tampil, waktu tiba, frame)
+    let mut base_off: Option<i64> = None; // tiba - pts terkecil yang pernah terlihat (µs)
+    let mut jit = 0.0f64; // rata-rata penyimpangan dari base (µs)
+    let mut last_due: Option<Instant> = None;
+    loop {
+        // tampilkan frame yang sudah waktunya (kalau ada beberapa, yang terbaru saja; sisanya dihitung "dibuang")
+        let now = Instant::now();
+        let mut ready = None;
+        while queue.front().is_some_and(|(d, ..)| *d <= now) {
+            if ready.is_some() {
+                sh.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            ready = queue.pop_front();
+        }
+        if let Some((_, arrived, frame)) = ready {
+            publish(&sh, &ctx, frame, arrived);
+        }
+        let wait = queue.front().map(|(d, ..)| d.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_millis(500));
+        let pkt = match rx.recv_timeout(wait) {
+            Ok(p) => p,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         let left = backlog.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-        let t = nal_type(&nal);
         // HP/PC tidak kuat: antrean menumpuk -> loncat ke keyframe berikutnya supaya tidak makin telat (anti slow-motion)
         if left > 45 {
             skipping = true;
         }
         if skipping {
-            if t == 5 {
+            if pkt.key {
                 skipping = false;
-            } else if t != 7 && t != 8 {
+            } else if !pkt.config {
                 continue;
             }
         }
-        match dec.decode(&nal) {
-            Ok(Some(yuv)) if left == 0 => {
+        // satu paket = satu frame (atau SPS/PPS); pecah per NAL untuk decoder
+        let mut data = pkt.data;
+        let mut nals: Vec<Vec<u8>> = Vec::new();
+        split_nals(&mut data, true, |n| nals.push(n));
+        let mut out: Option<Frame> = None;
+        for nal in &nals {
+            if let Ok(Some(yuv)) = dec.decode(nal) {
+                // tanpa penyangga: hanya frame terbaru yang dikonversi; dengan penyangga: semua frame dibutuhkan
+                if left > 0 && !jitter_buffer {
+                    continue;
+                }
                 let (w, h) = yuv.dimensions();
-                let frame = if gpu {
+                out = Some(if gpu {
                     let (ys, us, vs) = yuv.strides();
                     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
                     Frame {
@@ -440,22 +604,46 @@ fn decode_loop(
                     let mut rgba = vec![0u8; w * h * 4];
                     yuv.write_rgba8(&mut rgba);
                     Frame { w, h, rgba, yuv: None }
-                };
-                {
-                    let mut slot = sh.frame.lock().unwrap();
-                    if slot.is_some() {
-                        sh.dropped.fetch_add(1, Ordering::Relaxed);
-                    }
-                    *slot = Some(frame);
-                }
-                let us = arrived.elapsed().as_micros().min(u32::MAX as u128 - 1) as u32;
-                let old = sh.delay_us.load(Ordering::Relaxed);
-                sh.delay_us.store(if old == 0 { us } else { (old * 7 + us) / 8 }, Ordering::Relaxed);
-                sh.frames.fetch_add(1, Ordering::Relaxed);
-                sh.got_video.store(true, Ordering::Relaxed);
-                ctx.request_repaint();
+                });
             }
-            _ => {}
+        }
+        let Some(frame) = out else { continue };
+        if !jitter_buffer || pkt.config {
+            publish(&sh, &ctx, frame, pkt.arrived);
+            continue;
+        }
+        // jadwal tampil = cap waktu HP + selisih jaringan terkecil + penyangga yang menyesuaikan besarnya jitter
+        let off = (pkt.arrived.saturating_duration_since(t0)).as_micros() as i64 - pkt.pts_us as i64;
+        let base = base_off.get_or_insert(off);
+        if off < *base {
+            *base = off;
+        } else {
+            *base += 10; // pelan-pelan mengikuti selisih jam HP dan PC
+        }
+        jit += (((off - *base).max(0)) as f64 - jit) / 16.0;
+        let target = (jit * 2.0 + 8_000.0).clamp(16_000.0, 120_000.0) as i64;
+        let rel = pkt.pts_us as i64 + *base + target;
+        let mut due = t0 + Duration::from_micros(rel.max(0) as u64);
+        let now = Instant::now();
+        if due > now + Duration::from_millis(400) {
+            // jam melenceng jauh: ulangi dari awal
+            base_off = None;
+            due = now + Duration::from_micros(target as u64);
+        }
+        if let Some(l) = last_due {
+            if due <= l {
+                due = l + Duration::from_millis(1);
+            }
+        }
+        last_due = Some(due);
+        queue.push_back((due, pkt.arrived, frame));
+        if queue.len() > 8 {
+            // terlalu banyak menumpuk: lompat ke yang terbaru
+            let (_, arrived, newest) = queue.pop_back().unwrap();
+            sh.dropped.fetch_add(queue.len() as u32 as _, Ordering::Relaxed);
+            queue.clear();
+            publish(&sh, &ctx, newest, arrived);
+            last_due = None;
         }
     }
 }
@@ -495,5 +683,53 @@ mod tests {
             }
         }
         assert!(frames >= 5, "hanya {frames} frame ter-decode dari {} NAL", nals.len());
+    }
+
+    #[test]
+    fn framed_protocol_parse() {
+        let stop = AtomicBool::new(false);
+        let mut bytes: Vec<u8> = Vec::new();
+        // paket sesi: bit tertinggi menyala, lalu lebar dan tinggi
+        bytes.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+        bytes.extend_from_slice(&720u32.to_be_bytes());
+        bytes.extend_from_slice(&1560u32.to_be_bytes());
+        // paket config (SPS/PPS)
+        bytes.extend_from_slice(&(1u64 << 62).to_be_bytes());
+        bytes.extend_from_slice(&5u32.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 1, 0x67]);
+        // keyframe pts 1234 us
+        bytes.extend_from_slice(&((1u64 << 61) | 1234).to_be_bytes());
+        bytes.extend_from_slice(&3u32.to_be_bytes());
+        bytes.extend_from_slice(&[1, 2, 3]);
+        // frame biasa
+        bytes.extend_from_slice(&5000u64.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[9, 9]);
+        // dibaca lewat pembaca yang memberi data sepotong-sepotong
+        struct Slow<'a>(&'a [u8]);
+        impl Read for Slow<'_> {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(b.len()).min(3);
+                b[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let mut r = Slow(&bytes);
+        let mut idle = || {};
+        assert!(matches!(read_item(&mut r, &stop, &mut idle), Ok(Item::Session(720, 1560))));
+        match read_item(&mut r, &stop, &mut idle) {
+            Ok(Item::Packet { config: true, key: false, data, .. }) => assert_eq!(data, vec![0, 0, 0, 1, 0x67]),
+            _ => panic!("config"),
+        }
+        match read_item(&mut r, &stop, &mut idle) {
+            Ok(Item::Packet { pts: 1234, key: true, config: false, data }) => assert_eq!(data, vec![1, 2, 3]),
+            _ => panic!("keyframe"),
+        }
+        match read_item(&mut r, &stop, &mut idle) {
+            Ok(Item::Packet { pts: 5000, key: false, config: false, data }) => assert_eq!(data, vec![9, 9]),
+            _ => panic!("frame"),
+        }
+        assert!(matches!(read_item(&mut r, &stop, &mut idle), Err(Rd::Eof)));
     }
 }

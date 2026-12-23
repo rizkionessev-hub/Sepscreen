@@ -3,7 +3,6 @@ use crate::stream::Shared;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use std::collections::VecDeque;
-use std::io::Read;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,7 +110,9 @@ fn note(sh: &Shared, m: &str) {
     *sh.audio_msg.lock().unwrap() = m.to_string();
 }
 
+/// Audio dari HP (protokol berbingkai): 4 byte id codec ("raw"), lalu paket [header 12 byte][PCM].
 pub fn spawn(mut sock: TcpStream, stop: Arc<AtomicBool>, sh: Arc<Shared>) {
+    use crate::stream::{read_full, read_item, Item, Rd};
     std::thread::spawn(move || {
         let q = Arc::new(Mutex::new(Queue::new()));
         let _stream = match open_output(q.clone()) {
@@ -119,31 +120,39 @@ pub fn spawn(mut sock: TcpStream, stop: Arc<AtomicBool>, sh: Arc<Shared>) {
             Err(e) => return note(&sh, &format!("Audio mati: {e}")),
         };
         let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
-        let mut buf = [0u8; 16384];
-        let mut left: Vec<u8> = Vec::new();
         let start = Instant::now();
-        let mut got = false;
-        while !stop.load(Ordering::Relaxed) {
-            match sock.read(&mut buf) {
-                Ok(0) => {
-                    if !stop.load(Ordering::Relaxed) {
-                        note(&sh, "Audio dari HP berhenti (butuh Android 11 ke atas).");
-                    }
-                    break;
-                }
-                Ok(n) => {
-                    got = true;
-                    left.extend_from_slice(&buf[..n]);
+        let sh2 = sh.clone();
+        let mut idle = move || {
+            if !sh2.audio_got.load(Ordering::Relaxed) && start.elapsed() > Duration::from_secs(6) && sh2.audio_msg.lock().unwrap().is_empty() {
+                note(&sh2, "Belum ada audio dari HP (butuh Android 11 ke atas).");
+            }
+        };
+        let mut id = [0u8; 4];
+        if read_full(&mut sock, &mut id, &stop, &mut idle).is_err() {
+            return;
+        }
+        // 0 = HP tidak bisa menangkap audio, 1 = kesalahan konfigurasi
+        if id != [0x00, b'r', b'a', b'w'] {
+            return note(&sh, "Audio tidak tersedia dari HP ini (butuh Android 11 ke atas).");
+        }
+        let mut left: Vec<u8> = Vec::new();
+        loop {
+            match read_item(&mut sock, &stop, &mut idle) {
+                Ok(Item::Packet { data, .. }) => {
+                    left.extend_from_slice(&data);
                     let usable = left.len() / 4 * 4;
                     q.lock().unwrap().push_pcm(&left[..usable]);
                     left.drain(..usable);
+                    sh.audio_got.store(true, Ordering::Relaxed);
                 }
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    if !got && start.elapsed() > Duration::from_secs(6) && sh.audio_msg.lock().unwrap().is_empty() {
-                        note(&sh, "Belum ada audio dari HP (butuh Android 11 ke atas).");
+                Ok(Item::Session(..)) => {}
+                Err(Rd::Stop) => break,
+                Err(_) => {
+                    if !stop.load(Ordering::Relaxed) {
+                        note(&sh, "Audio dari HP berhenti.");
                     }
+                    break;
                 }
-                Err(_) => break,
             }
         }
     });

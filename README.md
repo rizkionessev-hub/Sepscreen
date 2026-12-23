@@ -115,3 +115,12 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   Ctrl+N panel notifikasi (Ctrl+Shift+N tutup), Ctrl+P Power. Kalau tidak dicentang, SepScreen hanya menampilkan layar (seret layar = pindah jendela seperti biasa).
   Saat kendali aktif, pindah jendela lewat titlebar di tepi atas (muncul saat mouse di sana); `Esc` tetap kembali ke menu.
   Xiaomi/MIUI: aktifkan "Debugging USB (Pengaturan keamanan)" di Opsi pengembang, kalau tidak HP menolak input (SepScreen menampilkan pesannya).
+
+- v0.9.7: **WiFi lebih stabil.**
+  - Video dibaca dengan protokol berbingkai scrcpy (ukuran paket pasti), bukan lagi menebak batas paket dari jeda 20 ms. Di WiFi yang jitter,
+    tebakan itu bisa memotong frame di tengah dan merusak gambar sampai keyframe berikutnya.
+  - Di WiFi, frame ditahan sebentar (penyangga jitter 16–120 ms, menyesuaikan otomatis) lalu ditampilkan dengan irama tetap sesuai cap waktu dari HP,
+    jadi paket yang datang bergerombol tidak membuat gerakan loncat-loncat. USB tidak memakai penyangga (tanpa tambahan latensi).
+  - Kalau WiFi putus di tengah sesi, SepScreen menyambung ulang otomatis (sampai 5 kali) dan melanjutkan tampilan.
+  - Di WiFi, HP diminta memakai mode WiFi performa tinggi / latensi rendah selama sesi (`cmd wifi force-low-latency-mode`, tidak semua HP mendukung;
+    dikembalikan saat sesi selesai; hasilnya dicatat di sepscreen.log), dan frame kunci dikirim tiap 4 detik (USB tiap 2 detik) supaya lonjakan ukuran paket lebih jarang.
