@@ -31,7 +31,7 @@ fn relaunch() -> ! {
 
 pub const MAIN_TITLE: &str = "SepScreen";
 /// Naikkan tiap rilis; tampil di titlebar.
-pub const VERSION_TAG: &str = "v0.9.7";
+pub const VERSION_TAG: &str = "v0.9.8";
 /// tinggi titlebar kecil buatan sendiri
 const TITLE_H: f32 = 24.0;
 

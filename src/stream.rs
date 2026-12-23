@@ -235,7 +235,7 @@ fn run(
     let extra = server_args(settings);
     let control_arg = if settings.control { "control=true" } else { "control=false" };
     // frame kunci jarang (WiFi) = lonjakan ukuran paket lebih jarang; USB tidak masalah
-    let iframe_arg = if wifi { "video_codec_options=i-frame-interval=4" } else { "video_codec_options=i-frame-interval=2" };
+    let iframe_arg = if wifi { "video_codec_options=i-frame-interval=3" } else { "video_codec_options=i-frame-interval=2" };
     let classpath = format!("CLASSPATH={REMOTE_JAR}");
     let mut args: Vec<&str> = vec![
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server",
@@ -439,7 +439,8 @@ fn stream(
     {
         let (sh, ctx, backlog) = (sh.clone(), ctx.clone(), backlog.clone());
         let gpu = settings.renderer == 0;
-        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu, wifi));
+        let fps_t = settings.fps;
+        std::thread::spawn(move || decode_loop(rx, sh, ctx, backlog, gpu, wifi, fps_t));
     }
 
     let (mut last_check, mut warned) = (Instant::now(), false);
@@ -537,6 +538,7 @@ fn decode_loop(
     backlog: Arc<AtomicUsize>,
     gpu: bool,
     jitter_buffer: bool,
+    fps_target: u32,
 ) {
     let Ok(mut dec) = Decoder::new() else {
         *sh.error.lock().unwrap() = Some("Gagal membuat decoder H.264.".into());
@@ -548,18 +550,50 @@ fn decode_loop(
     let mut base_off: Option<i64> = None; // tiba - pts terkecil yang pernah terlihat (µs)
     let mut jit = 0.0f64; // rata-rata penyimpangan dari base (µs)
     let mut last_due: Option<Instant> = None;
+    let mut last_pts: u64 = 0;
+    // statistik 5 detik (ditulis ke sepscreen.log) untuk mencari penyebab patah-patah
+    let (mut st_t, mut st_pkts, mut st_dec_us, mut st_dec_n, mut st_dec_max, mut st_back_max, mut st_skips) =
+        (Instant::now(), 0u32, 0u64, 0u32, 0u64, 0usize, 0u32);
+    let (mut st_frames0, mut st_drop0) = (sh.frames.load(Ordering::Relaxed), sh.dropped.load(Ordering::Relaxed));
+    let mut last_notice = Instant::now() - Duration::from_secs(60);
+    let mut last_reset = Instant::now() - Duration::from_secs(10);
     loop {
-        // tampilkan frame yang sudah waktunya (kalau ada beberapa, yang terbaru saja; sisanya dihitung "dibuang")
-        let now = Instant::now();
-        let mut ready = None;
-        while queue.front().is_some_and(|(d, ..)| *d <= now) {
-            if ready.is_some() {
-                sh.dropped.fetch_add(1, Ordering::Relaxed);
+        if st_t.elapsed() >= Duration::from_secs(5) {
+            let secs = st_t.elapsed().as_secs_f64();
+            let (f, d) = (sh.frames.load(Ordering::Relaxed), sh.dropped.load(Ordering::Relaxed));
+            let avg = if st_dec_n > 0 { st_dec_us as f64 / st_dec_n as f64 / 1000.0 } else { 0.0 };
+            crate::log::sys(&format!(
+                "Statistik: paket {:.0}/dtk, tampil {:.0}/dtk, dibuang {}, decode {:.1} ms (maks {:.1}), antrean decode maks {}, lompat keyframe {}, jitter {:.0} ms{}",
+                st_pkts as f64 / secs,
+                f.wrapping_sub(st_frames0) as f64 / secs,
+                d.wrapping_sub(st_drop0),
+                avg,
+                st_dec_max as f64 / 1000.0,
+                st_back_max,
+                st_skips,
+                jit / 1000.0,
+                if jitter_buffer { " (WiFi, ada penyangga)" } else { "" }
+            ));
+            if last_notice.elapsed() > Duration::from_secs(30) {
+                let budget = if fps_target > 0 { 1000.0 / fps_target as f64 } else { 33.0 };
+                if st_dec_n >= 20 && avg > budget * 0.85 {
+                    last_notice = Instant::now();
+                    *sh.audio_msg.lock().unwrap() =
+                        format!("PC kewalahan men-decode ({avg:.0} ms per frame). Turunkan resolusi, bitrate, atau FPS di menu.");
+                } else if jitter_buffer && jit > 40_000.0 {
+                    last_notice = Instant::now();
+                    *sh.audio_msg.lock().unwrap() =
+                        format!("Jaringan WiFi tidak rata (jitter ~{:.0} ms). Dekatkan HP ke router atau turunkan bitrate.", jit / 1000.0);
+                }
             }
-            ready = queue.pop_front();
+            (st_t, st_pkts, st_dec_us, st_dec_n, st_dec_max, st_back_max, st_skips) = (Instant::now(), 0, 0, 0, 0, 0, 0);
+            (st_frames0, st_drop0) = (f, d);
         }
-        if let Some((_, arrived, frame)) = ready {
-            publish(&sh, &ctx, frame, arrived);
+        // tampilkan satu frame yang sudah waktunya (jadwalnya sudah diatur supaya frame yang menumpuk keluar bertahap)
+        if queue.front().is_some_and(|(d, ..)| *d <= Instant::now()) {
+            if let Some((_, arrived, frame)) = queue.pop_front() {
+                publish(&sh, &ctx, frame, arrived);
+            }
         }
         let wait = queue.front().map(|(d, ..)| d.saturating_duration_since(Instant::now())).unwrap_or(Duration::from_millis(500));
         let pkt = match rx.recv_timeout(wait) {
@@ -568,11 +602,19 @@ fn decode_loop(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let left = backlog.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-        // HP/PC tidak kuat: antrean menumpuk -> loncat ke keyframe berikutnya supaya tidak makin telat (anti slow-motion)
-        if left > 45 {
+        st_pkts += 1;
+        st_back_max = st_back_max.max(left);
+        // PC tidak kuat mengejar: antrean menumpuk -> loncat ke keyframe berikutnya supaya tidak makin telat (anti slow-motion)
+        if left > 12 && !skipping {
             skipping = true;
+            st_skips += 1;
         }
         if skipping {
+            // minta HP langsung membuat keyframe baru (butuh kendali aktif) supaya tidak menunggu keyframe terjadwal
+            if last_reset.elapsed() > Duration::from_millis(1500) {
+                last_reset = Instant::now();
+                sh.send_control(crate::control::reset_video());
+            }
             if pkt.key {
                 skipping = false;
             } else if !pkt.config {
@@ -585,7 +627,13 @@ fn decode_loop(
         split_nals(&mut data, true, |n| nals.push(n));
         let mut out: Option<Frame> = None;
         for nal in &nals {
-            if let Ok(Some(yuv)) = dec.decode(nal) {
+            let t_d = Instant::now();
+            let r = dec.decode(nal);
+            let us = t_d.elapsed().as_micros() as u64;
+            st_dec_us += us;
+            st_dec_n += 1;
+            st_dec_max = st_dec_max.max(us);
+            if let Ok(Some(yuv)) = r {
                 // tanpa penyangga: hanya frame terbaru yang dikonversi; dengan penyangga: semua frame dibutuhkan
                 if left > 0 && !jitter_buffer {
                     continue;
@@ -630,9 +678,12 @@ fn decode_loop(
             base_off = None;
             due = now + Duration::from_micros(target as u64);
         }
+        // frame yang datang bergerombol keluar bertahap (setengah selang aslinya) alih-alih dibuang sekaligus
+        let gap = if last_pts > 0 && pkt.pts_us > last_pts { ((pkt.pts_us - last_pts) / 2).clamp(3_000, 33_000) } else { 8_000 };
+        last_pts = pkt.pts_us;
         if let Some(l) = last_due {
-            if due <= l {
-                due = l + Duration::from_millis(1);
+            if due < l + Duration::from_micros(gap) {
+                due = l + Duration::from_micros(gap);
             }
         }
         last_due = Some(due);

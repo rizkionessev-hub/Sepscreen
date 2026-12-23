@@ -124,3 +124,10 @@ Lisensi: kode SepScreen bebas dipakai; scrcpy-server © Genymobile (Apache-2.0);
   - Kalau WiFi putus di tengah sesi, SepScreen menyambung ulang otomatis (sampai 5 kali) dan melanjutkan tampilan.
   - Di WiFi, HP diminta memakai mode WiFi performa tinggi / latensi rendah selama sesi (`cmd wifi force-low-latency-mode`, tidak semua HP mendukung;
     dikembalikan saat sesi selesai; hasilnya dicatat di sepscreen.log), dan frame kunci dikirim tiap 4 detik (USB tiap 2 detik) supaya lonjakan ukuran paket lebih jarang.
+
+- v0.9.8: **FPS naik-turun / gambar patah-patah (suara normal).**
+  - Frame yang menumpuk setelah jaringan tersendat sekarang keluar bertahap (setengah selang aslinya), tidak lagi dibuang sekaligus.
+  - Kalau PC tertinggal (antrean decode > 12 paket), SepScreen melompat ke keyframe dan langsung meminta HP membuat keyframe baru
+    (butuh "Kendalikan HP lewat PC" aktif; kalau tidak, menunggu keyframe terjadwal tiap 3 detik di WiFi / 2 detik di USB).
+  - `sepscreen.log` menulis statistik tiap 5 detik: paket masuk/detik, frame tampil/detik, frame dibuang, waktu decode (rata-rata dan maks),
+    antrean decode, jumlah lompat keyframe, dan jitter. Kalau PC kewalahan decode atau WiFi tidak rata, muncul pesan kuning di layar.

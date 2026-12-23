@@ -70,6 +70,11 @@ pub fn back_or_screen_on(action: u8) -> Vec<u8> {
     vec![4, action]
 }
 
+/// type 17: minta HP membuat keyframe baru (dipakai setelah SepScreen melompati frame yang tertunda)
+pub fn reset_video() -> Vec<u8> {
+    vec![17]
+}
+
 /// type 5 = buka panel notifikasi, 7 = tutup semua panel
 pub fn simple(kind: u8) -> Vec<u8> {
     vec![kind]
@@ -102,5 +107,6 @@ mod tests {
         assert_eq!(&t[..5], &[1, 0, 0, 0, 2]);
         assert_eq!(&t[5..], b"ab");
         assert_eq!(back_or_screen_on(ACTION_UP), vec![4, 1]);
+        assert_eq!(reset_video(), vec![17]);
     }
 }
